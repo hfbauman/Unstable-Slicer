@@ -3682,12 +3682,101 @@ void GLCanvas3D::reload_scene(bool refresh_immediately, bool force_full_scene_re
             // does not carry; built once here rather than per plate.
             const DynamicPrintConfig full_config = wxGetApp().preset_bundle->full_config();
             for (int plate_id = 0; plate_id < n_plates; plate_id++) {
-                // If print ByObject and there is only one object in the plate, the wipe tower is allowed to be generated.
                 PartPlate* part_plate = ppl.get_plate(plate_id);
-                if (part_plate->get_print_seq() == PrintSequence::ByObject ||
-                    (part_plate->get_print_seq() == PrintSequence::ByDefault && co != nullptr && co->value == PrintSequence::ByObject)) {
-                    if (ppl.get_plate(plate_id)->printable_instance_size() != 1)
+                const bool is_plate_by_object =
+                    part_plate->get_print_seq() == PrintSequence::ByObject ||
+                    (part_plate->get_print_seq() == PrintSequence::ByDefault && co != nullptr && co->value == PrintSequence::ByObject);
+                if (is_plate_by_object && part_plate->printable_instance_size() > 1) {
+                    const Print* current_print = part_plate->fff_print();
+                    if (part_plate->get_objects_on_this_plate().empty())
                         continue;
+                    const float a = dynamic_cast<const ConfigOptionFloat*>(m_config->option("wipe_tower_rotation_angle"))->value;
+                    const Vec3d plate_origin = part_plate->get_origin();
+                    int sub_id = 0;
+
+                    if (current_print != nullptr && current_print->is_step_done(psWipeTower)) {
+                        for (const auto &[inst_id, inst_wt] : current_print->per_instance_wipe_towers()) {
+                            if (!inst_wt || !inst_wt->data.wipe_tower_mesh_data)
+                                continue;
+                            m_volumes.load_real_wipe_tower_preview(
+                                1000 + plate_id,
+                                float(inst_wt->position.x() + plate_origin(0)),
+                                float(inst_wt->position.y() + plate_origin(1)),
+                                inst_wt->data.wipe_tower_mesh_data->real_wipe_tower_mesh,
+                                inst_wt->data.wipe_tower_mesh_data->real_brim_mesh,
+                                true, a, true, m_initialized, ++sub_id);
+                        }
+                    } else if (m_model != nullptr) {
+                        const WipeTowerType wt_type = resolve_wipe_tower_type(full_config);
+                        const double default_lh = full_config.opt_float("layer_height");
+                        const double clearance_radius = full_config.opt_float("extruder_clearance_radius");
+                        const coord_t self_gap = scale_(2.0);
+                        const coord_t seq_clearance = scale_(clearance_radius);
+                        const BoundingBox printable_bbox = get_extents(Polygon::new_scale(part_plate->get_shape()));
+                        Polygons exclusion_areas;
+                        if (const auto *ex_opt = full_config.option<ConfigOptionPoints>("bed_exclude_area"); ex_opt && ex_opt->values.size() >= 3)
+                            exclusion_areas.push_back(Polygon::new_scale(ex_opt->values));
+
+                        std::vector<PerInstanceWipeTowerInput> inputs;
+                        std::vector<WipeTowerFootprint>        footprints;
+                        for (int obj_idx = 0; obj_idx < int(m_model->objects.size()); ++obj_idx) {
+                            const ModelObject *mo = m_model->objects[obj_idx];
+                            if (!part_plate->contain_any_instance_totally(obj_idx))
+                                continue;
+
+                            std::vector<unsigned int> ext_0based;
+                            for (const ModelVolume *v : mo->volumes) {
+                                if (!v->is_model_part())
+                                    continue;
+                                for (int e : v->get_extruders())
+                                    if (e > 0)
+                                        ext_0based.push_back(static_cast<unsigned int>(e - 1));
+                            }
+                            sort_remove_duplicates(ext_0based);
+                            const double obj_lh = mo->config.has("layer_height") ? mo->config.opt_float("layer_height") : default_lh;
+
+                            for (int inst_idx = 0; inst_idx < int(mo->instances.size()); ++inst_idx) {
+                                if (!part_plate->contain_instance_totally(obj_idx, inst_idx))
+                                    continue;
+                                const ModelInstance *mi = mo->instances[inst_idx];
+                                if (!mi->printable)
+                                    continue;
+
+                                PerInstanceWipeTowerInput inp;
+                                Transform3d tr = mi->get_matrix();
+                                tr.translation().x() -= plate_origin.x();
+                                tr.translation().y() -= plate_origin.y();
+                                inp.instance_hull = mo->convex_hull_2d(tr);
+                                inp.object_height = std::max(0.0, mo->instance_convex_hull_bounding_box(inst_idx, true).size().z());
+
+                                WipeTowerFootprint fp;
+                                if (ext_0based.size() > 1 || need_wipe_tower) {
+                                    fp = estimate_wipe_tower_footprint(full_config, wt_type, ext_0based, obj_lh > EPSILON ? obj_lh : default_lh, inp.object_height);
+                                    if (fp.depth > EPSILON) {
+                                        inp.needs_tower = true;
+                                        inp.tower_local_footprint = build_estimated_wipe_tower_local_footprint(full_config, wt_type, fp, a);
+                                    }
+                                }
+                                inputs.emplace_back(std::move(inp));
+                                footprints.emplace_back(fp);
+                            }
+                        }
+
+                        const auto placements = place_per_instance_wipe_towers(inputs, printable_bbox, exclusion_areas, self_gap, seq_clearance);
+                        for (size_t i = 0; i < placements.size(); ++i) {
+                            if (!placements[i].has_tower || footprints[i].depth <= EPSILON)
+                                continue;
+                            m_volumes.load_wipe_tower_preview(
+                                1000 + plate_id,
+                                float(placements[i].position.x() + plate_origin(0)),
+                                float(placements[i].position.y() + plate_origin(1)),
+                                float(footprints[i].width),
+                                float(footprints[i].depth),
+                                float(footprints[i].height),
+                                a, true, float(footprints[i].brim_width), ++sub_id);
+                        }
+                    }
+                    continue;
                 }
 
                 DynamicPrintConfig& proj_cfg = wxGetApp().preset_bundle->project_config;

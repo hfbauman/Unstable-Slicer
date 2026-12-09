@@ -3195,7 +3195,10 @@ void ToolOrdering::reorder_extruders_for_minimum_flush_volume(bool reorder_first
         check_filament_printable_after_group(used_filaments, filament_maps, print_config);
     }
     else {
-        // by-object: grouping was decided in Print.cpp; just wrap the (0-based) config map.
+        // by-object: grouping was decided in Print.cpp (or not yet sized during psWipeTower);
+        // pad to number_of_extruders before converting to 0-based so flush reordering sees every slot.
+        if (filament_maps.size() < number_of_extruders)
+            filament_maps.resize(number_of_extruders, 1);
         std::transform(filament_maps.begin(), filament_maps.end(), filament_maps.begin(), [](int value) {return value - 1; });
         grouping_result = build_group_result_from_map(*print_config, filament_maps, used_filaments);
     }

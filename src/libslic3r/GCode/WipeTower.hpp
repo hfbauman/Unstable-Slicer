@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <math.h>
 #include <limits>
+#include <optional>
 #include <string>
 #include <sstream>
 #include <unordered_map>
@@ -230,7 +231,8 @@ public:
 	// width		-- width of wipe tower in mm ( default 60 mm - leave as it is )
 	// wipe_area	-- space available for one toolchange in mm
 	// BBS: add partplate logic
-	WipeTower(const PrintConfig& config, int plate_idx, Vec3d plate_origin, size_t initial_tool, const float wipe_tower_height, const std::vector<unsigned int>& slice_used_filaments);
+	WipeTower(const PrintConfig& config, int plate_idx, Vec3d plate_origin, size_t initial_tool, const float wipe_tower_height, const std::vector<unsigned int>& slice_used_filaments,
+	          std::optional<Vec2f> pos_override = std::nullopt);
 
 
 	// Set the extruder properties.

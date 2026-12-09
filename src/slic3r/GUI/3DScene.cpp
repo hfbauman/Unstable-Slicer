@@ -1080,7 +1080,7 @@ void GLVolumeCollection::load_object_auxiliary(
 
 int GLVolumeCollection::load_wipe_tower_preview(
     int obj_idx, float pos_x, float pos_y, float width, float depth, float height,
-    float rotation_angle, bool size_unknown, float brim_width)
+    float rotation_angle, bool size_unknown, float brim_width, int sub_id)
 {
     int plate_idx = obj_idx - 1000;
 
@@ -1137,16 +1137,20 @@ int GLVolumeCollection::load_wipe_tower_preview(
     v.set_convex_hull(wipe_tower_shell);
     v.set_volume_offset(Vec3d(pos_x, pos_y, 0.0));
     v.set_volume_rotation(Vec3d(0., 0., (M_PI / 180.) * rotation_angle));
-    v.composite_id = GLVolume::CompositeID(obj_idx, 0, 0);
+    v.composite_id = GLVolume::CompositeID(obj_idx, 0, sub_id);
     v.geometry_id.first = 0;
-    v.geometry_id.second = wipe_tower_instance_id().id + (obj_idx - 1000);
+    v.geometry_id.second = wipe_tower_instance_id().id + (sub_id == 0 ? (obj_idx - 1000) : (1000 + (obj_idx - 1000) * 1000 + sub_id));
     v.is_wipe_tower = true;
+    if (sub_id > 0) {
+        v.disabled = true;
+        v.force_native_color = true;
+    }
     v.shader_outside_printer_detection_enabled = !size_unknown;
     return int(volumes.size() - 1);
 }
 
 int GLVolumeCollection::load_real_wipe_tower_preview(
-    int obj_idx, float pos_x, float pos_y, const TriangleMesh& wt_mesh,const TriangleMesh &brim_mesh,bool render_brim, float rotation_angle, bool size_unknown,  bool opengl_initialized)
+    int obj_idx, float pos_x, float pos_y, const TriangleMesh& wt_mesh,const TriangleMesh &brim_mesh,bool render_brim, float rotation_angle, bool size_unknown,  bool opengl_initialized, int sub_id)
 {
     int plate_idx = obj_idx - 1000;
     if (wt_mesh.its.vertices.empty()) return int(this->volumes.size() - 1);
@@ -1178,10 +1182,14 @@ int GLVolumeCollection::load_real_wipe_tower_preview(
     v.set_convex_hull(wipe_tower_shell);
     v.set_volume_offset(Vec3d(pos_x, pos_y, 0.0));
     v.set_volume_rotation(Vec3d(0., 0., (M_PI / 180.) * rotation_angle));
-    v.composite_id                             = GLVolume::CompositeID(obj_idx, 0, 0);
+    v.composite_id                             = GLVolume::CompositeID(obj_idx, 0, sub_id);
     v.geometry_id.first                        = 0;
-    v.geometry_id.second                       = wipe_tower_instance_id().id + (obj_idx - 1000);
+    v.geometry_id.second                       = wipe_tower_instance_id().id + (sub_id == 0 ? (obj_idx - 1000) : (1000 + (obj_idx - 1000) * 1000 + sub_id));
     v.is_wipe_tower                            = true;
+    if (sub_id > 0) {
+        v.disabled = true;
+        v.force_native_color = true;
+    }
     v.shader_outside_printer_detection_enabled = !size_unknown;
     return int(volumes.size() - 1);
 }

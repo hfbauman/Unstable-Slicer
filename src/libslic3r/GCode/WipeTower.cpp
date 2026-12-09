@@ -1975,9 +1975,10 @@ TriangleMesh WipeTower::its_make_rib_brim(const Polygon& brim, float layer_heigh
 }
 
 
-WipeTower::WipeTower(const PrintConfig& config, int plate_idx, Vec3d plate_origin, size_t initial_tool, const float wipe_tower_height, const std::vector<unsigned int>& slice_used_filaments) :
+WipeTower::WipeTower(const PrintConfig& config, int plate_idx, Vec3d plate_origin, size_t initial_tool, const float wipe_tower_height, const std::vector<unsigned int>& slice_used_filaments,
+                     std::optional<Vec2f> pos_override) :
     m_semm(config.single_extruder_multi_material.value),
-    m_wipe_tower_pos(config.wipe_tower_x.get_at(plate_idx), config.wipe_tower_y.get_at(plate_idx)),
+    m_wipe_tower_pos(pos_override ? *pos_override : Vec2f(config.wipe_tower_x.get_at(plate_idx), config.wipe_tower_y.get_at(plate_idx))),
     m_wipe_tower_width(float(config.prime_tower_width)),
     // BBS
     m_wipe_tower_height(wipe_tower_height),

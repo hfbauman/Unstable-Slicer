@@ -12197,8 +12197,7 @@ t_config_option_keys DynamicPrintConfig::normalize_fdm_2(int num_objects, int us
                 has_mixed_filament = has_any_mixed_filament(mixed_opt->values);
         }
         if (!is_smooth_timelapse && !enable_wrapping
-            && (  (used_filaments == 1 && !has_mixed_filament)
-                || (ps_opt->value == PrintSequence::ByObject && num_objects > 1))) {
+            && (used_filaments == 1 && !has_mixed_filament)) {
             if (ept_opt->value) {
                 ept_opt->value = false;
                 changed_keys.push_back("enable_prime_tower");

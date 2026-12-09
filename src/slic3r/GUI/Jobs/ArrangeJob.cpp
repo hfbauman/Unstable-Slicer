@@ -9,6 +9,8 @@
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/GCode/WipeTower.hpp"
+#include "libslic3r/GCode/WipeTowerEstimate.hpp"
+#include "libslic3r/Geometry/ConvexHull.hpp"
 
 #include "slic3r/GUI/PartPlate.hpp"
 #include "slic3r/GUI/GLCanvas3D.hpp"
@@ -497,12 +499,46 @@ void ArrangeJob::prepare_wipe_tower()
     DynamicPrintConfig& current_config = wxGetApp().preset_bundle->prints.get_edited_preset().config;
     auto                op = current_config.option("enable_prime_tower");
     bool enable_prime_tower = op && op->getBool();
-    if (!enable_prime_tower || params.is_seq_print) return;
+    if (!enable_prime_tower) return;
 
     // Belt printers have no classic wipe tower; purging goes into the belt purge
     // prism, whose strip prepare_belt_regions() reserves.
     if (params.is_belt)
         return;
+
+    // In ByObject sequential mode, each multi-filament object gets its own prime tower
+    // auto-placed adjacent to it. Expand each multi-filament item's arrange polygon on its
+    // +X side to reserve the tower footprint so auto-arrange leaves clearance-valid room.
+    if (params.is_seq_print) {
+        const DynamicPrintConfig full_config = wxGetApp().preset_bundle->full_config();
+        const WipeTowerType wt_type = resolve_wipe_tower_type(full_config);
+        const double layer_height = full_config.opt_float("layer_height");
+        const double rotation_deg = full_config.opt_float("wipe_tower_rotation_angle");
+        const coord_t self_gap = scale_(std::max(double(params.object_skirt_offset), 0.0) + 2.0);
+        for (auto &item : m_selected) {
+            std::vector<unsigned int> obj_extruders;
+            for (int id : item.extrude_ids)
+                if (id >= 0)
+                    obj_extruders.push_back(static_cast<unsigned int>(id));
+            sort_remove_duplicates(obj_extruders);
+            if (obj_extruders.size() <= 1)
+                continue;
+            const WipeTowerFootprint fp = estimate_wipe_tower_footprint(
+                full_config, wt_type, obj_extruders, layer_height, unscaled<double>(item.height));
+            if (fp.depth <= EPSILON)
+                continue;
+            Polygon tower_fp = build_estimated_wipe_tower_local_footprint(full_config, wt_type, fp, rotation_deg);
+            if (tower_fp.empty() || item.poly.empty())
+                continue;
+            const BoundingBox item_bb = get_extents(item.poly);
+            const BoundingBox fp_bb   = get_extents(tower_fp);
+            tower_fp.translate(Point(
+                item_bb.max.x() + self_gap - fp_bb.min.x(),
+                item_bb.center().y() - fp_bb.center().y()));
+            item.poly = ExPolygon(Geometry::convex_hull(Polygons{ item.poly.contour, tower_fp }));
+        }
+        return;
+    }
 
     bool smooth_timelapse = false;
     auto sop = current_config.option("timelapse_type");

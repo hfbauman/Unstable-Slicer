@@ -1852,7 +1852,7 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
             // Prepare a future wipe.
             gcodegen.m_wipe.reset_path();
             for (const Vec2f &wipe_pt : tcr.wipe_path)
-                gcodegen.m_wipe.path.points.emplace_back(wipe_tower_point_to_object_point(gcodegen, transform_wt_pt(wipe_pt)));
+                gcodegen.m_wipe.path.points.emplace_back(wipe_tower_point_to_object_point(gcodegen, transform_wt_pt(wipe_pt) + plate_origin_2d));
             gcode += gcodegen.retract(false, false, auto_lift_type, true);
         }
 
@@ -4147,8 +4147,11 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
         first_has_extrude_print_object          = print_object_instance_sequential_active;
         bool find_fist_non_support_filament = false;
         for (; print_object_instance_sequential_active != print_object_instances_ordering.end(); ++ print_object_instance_sequential_active) {
+            const PerInstanceWipeTower *inst_wt = print.per_instance_wipe_tower((*print_object_instance_sequential_active)->model_instance->id());
             auto cached_ordering = use_seq_dynamic_cache ? seq_dynamic_orderings.find((*print_object_instance_sequential_active)->print_object) : seq_dynamic_orderings.end();
-            if (cached_ordering != seq_dynamic_orderings.end()) {
+            if (inst_wt != nullptr) {
+                tool_ordering = inst_wt->tool_ordering;
+            } else if (cached_ordering != seq_dynamic_orderings.end()) {
                 tool_ordering = cached_ordering->second;
             } else {
                 tool_ordering = ToolOrdering(*(*print_object_instance_sequential_active)->print_object, initial_extruder_id);
@@ -4174,7 +4177,7 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
         // Use the extruder IDs collected from Regions.
         this->set_extruders(print.extruders());
 
-        has_wipe_tower = print.has_wipe_tower() && tool_ordering.has_wipe_tower();
+        has_wipe_tower = print.has_wipe_tower() && print.has_per_instance_wipe_towers();
     } else if (print.config().print_sequence == PrintSequence::ByGroup) {
         // Build groups; each group prints its objects by layer, groups are printed sequentially.
         print_groups = build_print_groups(print);
@@ -4385,16 +4388,24 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
     bool  wipe_tower_wait_pos_valid = false;
     if (has_wipe_tower) {
         BoundingBoxf bbx = print.wipe_tower_data().bbx;
-        bbx.translate(print.get_fake_wipe_tower().pos.cast<double>());
-        BoundingBoxf printer_bed_bbx(m_config.printable_area.values);
-        if (bbx.center().x() < printer_bed_bbx.center().x())
-            wipe_tower_wait_pos = Vec2f(float(bbx.max.x() + 2.f), float(bbx.center().y()));
-        else
-            wipe_tower_wait_pos = Vec2f(float(bbx.min.x() - 2.f), float(bbx.center().y()));
-        auto printer_bbx = unscaled(get_extents(print.get_extruder_shared_printable_polygon()));
-        if (wipe_tower_wait_pos.x() < printer_bbx.min[0]) wipe_tower_wait_pos.x() = float(printer_bbx.min[0]);
-        if (wipe_tower_wait_pos.x() > printer_bbx.max[0]) wipe_tower_wait_pos.x() = float(printer_bbx.max[0]);
-        wipe_tower_wait_pos_valid = true;
+        Vec2d wt_pos = print.get_fake_wipe_tower().pos.cast<double>();
+        if (!bbx.defined && print.has_per_instance_wipe_towers()) {
+            const PerInstanceWipeTower &first_wt = *print.per_instance_wipe_towers().begin()->second;
+            bbx    = first_wt.data.bbx;
+            wt_pos = first_wt.fake_wipe_tower.pos.cast<double>();
+        }
+        if (bbx.defined) {
+            bbx.translate(wt_pos);
+            BoundingBoxf printer_bed_bbx(m_config.printable_area.values);
+            if (bbx.center().x() < printer_bed_bbx.center().x())
+                wipe_tower_wait_pos = Vec2f(float(bbx.max.x() + 2.f), float(bbx.center().y()));
+            else
+                wipe_tower_wait_pos = Vec2f(float(bbx.min.x() - 2.f), float(bbx.center().y()));
+            auto printer_bbx = unscaled(get_extents(print.get_extruder_shared_printable_polygon()));
+            if (wipe_tower_wait_pos.x() < printer_bbx.min[0]) wipe_tower_wait_pos.x() = float(printer_bbx.min[0]);
+            if (wipe_tower_wait_pos.x() > printer_bbx.max[0]) wipe_tower_wait_pos.x() = float(printer_bbx.max[0]);
+            wipe_tower_wait_pos_valid = true;
+        }
     }
     this->placeholder_parser().set("wipe_tower_wait_pos_x", new ConfigOptionFloat(wipe_tower_wait_pos.x()));
     this->placeholder_parser().set("wipe_tower_wait_pos_y", new ConfigOptionFloat(wipe_tower_wait_pos.y()));
@@ -5375,13 +5386,27 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
         }
 
         // Do all objects for each layer.
-        if (print.config().print_sequence == PrintSequence::ByObject && !has_wipe_tower) {
+        if (print.config().print_sequence == PrintSequence::ByObject) {
             size_t finished_objects = 0;
             print_object_instance_sequential_active = first_has_extrude_print_object;
             const PrintObject *prev_object = (*print_object_instance_sequential_active)->print_object;
+            bool prev_had_wipe_tower = false;
+            static const std::vector<WipeTower::ToolChangeResult> empty_priming{};
+            static const WipeTower::ToolChangeResult              empty_final_purge{};
             for (; print_object_instance_sequential_active != print_object_instances_ordering.end(); ++ print_object_instance_sequential_active) {
-                const PrintObject &object = *(*print_object_instance_sequential_active)->print_object;
-                if (&object != prev_object || tool_ordering.first_extruder() != final_extruder_id) {
+                const PrintInstance *inst = *print_object_instance_sequential_active;
+                const PrintObject &object = *inst->print_object;
+                const PerInstanceWipeTower *inst_wt = print.per_instance_wipe_tower(inst->model_instance->id());
+                const bool inst_has_wt = (inst_wt != nullptr && inst_wt->data.tool_ordering.has_wipe_tower());
+                if (inst_has_wt) {
+                    tool_ordering = inst_wt->tool_ordering;
+                    unsigned int new_extruder_id = tool_ordering.first_extruder();
+                    if (new_extruder_id == (unsigned int)-1)
+                        continue;
+                    initial_extruder_id = new_extruder_id;
+                    final_extruder_id   = tool_ordering.last_extruder();
+                    assert(final_extruder_id != (unsigned int)-1);
+                } else if (&object != prev_object || prev_had_wipe_tower || tool_ordering.first_extruder() != final_extruder_id) {
                     auto cached_ordering = use_seq_dynamic_cache ? seq_dynamic_orderings.find(&object) : seq_dynamic_orderings.end();
                     if (cached_ordering != seq_dynamic_orderings.end()) {
                         // Never re-plan a selector object mid-export: the cached plan is what the
@@ -5476,8 +5501,31 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
                 tool_ordering.assign_custom_gcodes_sequential(print, int(finished_objects));
                 m_printed_objects.emplace_back(&object);
 
+                // Set up per-instance wipe tower integration if this instance has its own prime tower.
+                if (inst_has_wt) {
+                    m_wipe_tower.reset(new WipeTowerIntegration(
+                        print.config(), print.get_plate_index(), print.get_plate_origin(),
+                        inst_wt->data.priming ? *inst_wt->data.priming : empty_priming,
+                        inst_wt->data.tool_changes,
+                        inst_wt->data.final_purge ? *inst_wt->data.final_purge : empty_final_purge,
+                        print.get_slice_used_filaments(false),
+                        inst_wt->position.cast<float>()));
+                    m_wipe_tower->set_wipe_tower_depth(inst_wt->data.depth);
+                    m_wipe_tower->set_wipe_tower_bbx(inst_wt->data.bbx);
+                    m_wipe_tower->set_rib_offset(inst_wt->data.rib_offset);
+                    if (finished_objects == 0 && wipe_tower_type == WipeTowerType::Type2 && print.config().single_extruder_multi_material_priming)
+                        file.write(m_wipe_tower->prime(*this));
+                } else {
+                    m_wipe_tower.reset();
+                }
+
                 this->process_layers(print, tool_ordering, collect_layers_to_print(object), *print_object_instance_sequential_active - object.instances().data(), file,
                                      prime_extruder);
+
+                if (m_wipe_tower) {
+                    file.write(m_wipe_tower->finalize(*this));
+                    m_wipe_tower.reset();
+                }
 
                 {
                     // save the flush statitics stored in tool ordering by object
@@ -5502,6 +5550,7 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
                 // Reset it when starting another object from 1st layer.
                 m_second_layer_things_done = false;
                 prev_object = &object;
+                prev_had_wipe_tower = inst_has_wt;
             }
         } else if (print.config().print_sequence == PrintSequence::ByGroup) {
             // Print groups sequentially; within each group, objects are printed by layer (interleaved).
@@ -6188,12 +6237,20 @@ void GCode::process_layers(
             if (precomputed.index == size_t(-1))
                 return LayerResult::make_nop_layer_result();
             LayerToPrint &layer = layers_to_print[precomputed.index];
+            const LayerTools &layer_tools = tool_ordering.tools_for_layer(layer.print_z());
             print.set_status(80, Slic3r::format(_(L("Generating G-code: layer %1%")), std::to_string(precomputed.index + 1)));
+            // Advance per-instance wipe tower state if active for this sequential object.
+            if (m_wipe_tower && layer_tools.has_wipe_tower) {
+                if (layer_tools.joins_wipe_tower_layer_below())
+                    m_wipe_tower->join_layer();
+                else
+                    m_wipe_tower->next_layer();
+            }
             //BBS
             check_placeholder_parser_failed();
             print.throw_if_canceled();
             m_extrusion_quality_estimator.set_precomputed_layers(std::move(precomputed.overhang_layers));
-            return this->process_layer(print, { std::move(layer) }, tool_ordering.tools_for_layer(layer.print_z()), &layer == &layers_to_print.back(), nullptr, tool_ordering.get_most_used_extruder(), single_object_idx, prime_extruder);
+            return this->process_layer(print, { std::move(layer) }, layer_tools, &layer == &layers_to_print.back(), nullptr, tool_ordering.get_most_used_extruder(), single_object_idx, prime_extruder);
         });
     if (m_spiral_vase) {
         float nozzle_diameter  = EXTRUDER_CONFIG(nozzle_diameter);
@@ -8196,7 +8253,9 @@ LayerResult GCode::process_layer(
             }
 
             int   plate_idx = print.get_plate_index();
-            Point wt_pos(print.config().wipe_tower_x.get_at(plate_idx), print.config().wipe_tower_y.get_at(plate_idx));
+            Point wt_pos = m_wipe_tower
+                ? Point(m_wipe_tower->position().x(), m_wipe_tower->position().y())
+                : Point(print.config().wipe_tower_x.get_at(plate_idx), print.config().wipe_tower_y.get_at(plate_idx));
 
             // Build the instances and one tour node per non-empty island (a single node for
             // instances without chainable islands). Positions quantized to 1 mm so small

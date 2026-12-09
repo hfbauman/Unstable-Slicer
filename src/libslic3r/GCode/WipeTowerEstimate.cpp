@@ -6,6 +6,7 @@
 #include "../ClipperUtils.hpp"
 #include "../Config.hpp"
 #include "../ExPolygon.hpp"
+#include "../Geometry.hpp"
 #include "../Geometry/ConvexHull.hpp"
 #include "../Line.hpp"
 #include "../FilamentMixer.hpp"
@@ -54,7 +55,7 @@ bool prime_tower_is_printed(const ConfigBase &config, PrintSequence print_sequen
     if (smooth_timelapse || enable_wrapping)
         return true;
 
-    return !((used_filaments == 1 && !has_mixed_filament) || (print_sequence == PrintSequence::ByObject && num_instances > 1));
+    return !(used_filaments == 1 && !has_mixed_filament);
 }
 
 WipeTowerType resolve_wipe_tower_type(const ConfigBase &config)
@@ -280,6 +281,126 @@ std::optional<Point> nearest_clear_wipe_tower_anchor(const BoundingBox &anchor_b
         }
     }
     return nearest;
+}
+
+Polygon build_estimated_wipe_tower_local_footprint(const ConfigBase &config, WipeTowerType tower_type,
+                                                   const WipeTowerFootprint &footprint, double rotation_deg)
+{
+    Polygon outline = estimate_wipe_tower_first_layer_outline(config, tower_type, footprint.width, footprint.depth, footprint.height);
+    if (footprint.brim_width > EPSILON) {
+        Polygons grown = offset(outline, float(scale_(footprint.brim_width)), jtSquare);
+        if (!grown.empty())
+            outline = Geometry::convex_hull(grown);
+    }
+    if (std::abs(rotation_deg) > EPSILON)
+        outline.rotate(Geometry::deg2rad(rotation_deg));
+    return outline;
+}
+
+std::vector<PerInstanceWipeTowerPlacement> place_per_instance_wipe_towers(
+    const std::vector<PerInstanceWipeTowerInput> &instances,
+    const BoundingBox                            &printable_bbox,
+    const Polygons                               &exclusion_areas,
+    coord_t                                       self_gap,
+    coord_t                                       seq_clearance)
+{
+    std::vector<PerInstanceWipeTowerPlacement> placements(instances.size());
+
+    auto grow_hull = [](const Polygon &poly, coord_t delta) -> Polygon {
+        if (poly.empty())
+            return {};
+        if (delta <= 0)
+            return Geometry::convex_hull(poly.points);
+        Polygons grown = offset(poly, float(delta), jtRound, float(scale_(0.25)));
+        return grown.empty() ? Geometry::convex_hull(poly.points) : Geometry::convex_hull(grown);
+    };
+
+    // Precompute sequential-clearance-inflated hulls for all instances.
+    std::vector<Polygon> other_obstacles(instances.size());
+    for (size_t i = 0; i < instances.size(); ++i)
+        other_obstacles[i] = grow_hull(instances[i].instance_hull, seq_clearance);
+
+    std::vector<Polygon> placed_tower_obstacles;
+    placed_tower_obstacles.reserve(instances.size());
+
+    for (size_t i = 0; i < instances.size(); ++i) {
+        const PerInstanceWipeTowerInput &inst = instances[i];
+        if (!inst.needs_tower || inst.tower_local_footprint.empty())
+            continue;
+
+        placements[i].has_tower = true;
+        const BoundingBox inst_bb = get_extents(inst.instance_hull);
+        const BoundingBox fp_bb   = get_extents(inst.tower_local_footprint);
+
+        // Preferred target: snugly on the +X side of this instance, vertically centered.
+        const Point target(
+            inst_bb.max.x() + self_gap - fp_bb.min.x(),
+            inst_bb.center().y() - fp_bb.center().y());
+
+        if (!printable_bbox.defined || printable_bbox.size().x() <= 0 || printable_bbox.size().y() <= 0) {
+            placements[i].position = unscale(target);
+            placements[i].clear    = true;
+            Polygon placed_fp      = inst.tower_local_footprint;
+            placed_fp.translate(target);
+            placed_tower_obstacles.emplace_back(grow_hull(placed_fp, seq_clearance));
+            continue;
+        }
+
+        BoundingBox anchor_bounds(
+            Point(printable_bbox.min.x() - fp_bb.min.x(), printable_bbox.min.y() - fp_bb.min.y()),
+            Point(printable_bbox.max.x() - fp_bb.max.x(), printable_bbox.max.y() - fp_bb.max.y()));
+
+        if (anchor_bounds.min.x() > anchor_bounds.max.x() || anchor_bounds.min.y() > anchor_bounds.max.y()) {
+            placements[i].position = unscale(target);
+            placements[i].clear    = false;
+            Polygon placed_fp      = inst.tower_local_footprint;
+            placed_fp.translate(target);
+            placed_tower_obstacles.emplace_back(grow_hull(placed_fp, seq_clearance));
+            continue;
+        }
+
+        const Polygon self_obstacle = grow_hull(inst.instance_hull, self_gap);
+
+        Polygons obstacles;
+        obstacles.reserve(1 + instances.size() + placed_tower_obstacles.size() + exclusion_areas.size());
+        if (!self_obstacle.empty())
+            obstacles.push_back(self_obstacle);
+        for (size_t j = 0; j < instances.size(); ++j)
+            if (j != i && !other_obstacles[j].empty())
+                obstacles.push_back(other_obstacles[j]);
+        for (const Polygon &tw : placed_tower_obstacles)
+            if (!tw.empty())
+                obstacles.push_back(tw);
+        for (const Polygon &ex : exclusion_areas)
+            if (!ex.empty())
+                obstacles.push_back(ex);
+
+        std::optional<Point> anchor = nearest_clear_wipe_tower_anchor(anchor_bounds, inst.tower_local_footprint, obstacles, target);
+        if (anchor) {
+            placements[i].position = unscale(*anchor);
+            placements[i].clear    = true;
+        } else {
+            // Fallback: avoid self + exclusion areas only so clearance validation can report the exact collision.
+            Polygons minimal_obstacles;
+            if (!self_obstacle.empty())
+                minimal_obstacles.push_back(self_obstacle);
+            for (const Polygon &ex : exclusion_areas)
+                if (!ex.empty())
+                    minimal_obstacles.push_back(ex);
+            std::optional<Point> fallback = nearest_clear_wipe_tower_anchor(anchor_bounds, inst.tower_local_footprint, minimal_obstacles, target);
+            const Point chosen = fallback ? *fallback : Point(
+                std::clamp(target.x(), anchor_bounds.min.x(), anchor_bounds.max.x()),
+                std::clamp(target.y(), anchor_bounds.min.y(), anchor_bounds.max.y()));
+            placements[i].position = unscale(chosen);
+            placements[i].clear    = false;
+        }
+
+        Polygon placed_fp = inst.tower_local_footprint;
+        placed_fp.translate(Point::new_scale(placements[i].position.x(), placements[i].position.y()));
+        placed_tower_obstacles.emplace_back(grow_hull(placed_fp, seq_clearance));
+    }
+
+    return placements;
 }
 
 } // namespace Slic3r

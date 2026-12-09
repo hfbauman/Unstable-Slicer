@@ -251,6 +251,7 @@ void Print::clear()
     m_print_regions.clear();
     m_model.clear_objects();
     m_statistics_by_extruder_count.clear();
+    m_per_instance_wipe_towers.clear();
     m_same_shrinkage_compensations = false;
     m_shrinkage_compensation = Vec3d::Ones();
 }
@@ -955,13 +956,21 @@ StringObjectException Print::sequential_print_clearance_valid(const Print &print
     };
 
     auto [object_skirt_offset, _] = print.object_skirt_offset();
+    const auto tower_plans = (print.use_per_instance_wipe_towers() && !print_config.enable_nonplanar.value && !print_config.belt_printer.value)
+        ? print.compute_per_instance_wipe_tower_plans()
+        : std::map<ObjectID, Print::PerInstanceTowerPlan>{};
+    const Polygons printable_polys = tower_plans.empty() ? Polygons{} : print.get_extruder_shared_printable_polygon();
+    const Polygons bed_excluded_area = tower_plans.empty() ? Polygons{} : get_bed_excluded_area(print_config);
+
     std::vector<struct print_instance_info> print_instance_with_bounding_box;
     {
         // sequential_print_horizontal_clearance_valid
         Polygons convex_hulls_other;
+        Polygons tower_hulls_other;
         if (polygons != nullptr)
             polygons->clear();
         std::vector<size_t> intersecting_idxs;
+        std::vector<size_t> intersecting_tower_idxs;
 
         // Shrink the extruder_clearance_radius a tiny bit, so that if the object arrangement algorithm placed the objects
         // exactly by satisfying the extruder_clearance_radius, this test will not trigger collision.
@@ -1007,42 +1016,92 @@ StringObjectException Print::sequential_print_clearance_valid(const Print &print
                     }
                 }
 
+                // Per-instance prime tower footprint (if this instance is multi-filament in ByObject mode).
+                Polygon tower_poly;
+                Polygon tower_hull;
+                double  tower_height_scaled = 0.0;
+                if (auto it = tower_plans.find(instance.model_instance->id());
+                    it != tower_plans.end() && it->second.has_tower && !it->second.local_footprint.empty()) {
+                    tower_poly = it->second.local_footprint;
+                    tower_poly.translate(Point::new_scale(it->second.position.x(), it->second.position.y()));
+                    auto tmp_wt = offset(tower_poly, obj_distance, jtRound, scale_(0.1));
+                    tower_hull = tmp_wt.empty() ? tower_poly : tmp_wt.front();
+                    tower_height_scaled = scale_(it->second.height);
+
+                    const auto report_tower_err = [&](const std::string &msg) {
+                        if (single_object_exception.string.empty()) {
+                            single_object_exception.string = msg;
+                            single_object_exception.object = instance.model_instance;
+                        } else {
+                            single_object_exception.string += "\n" + msg;
+                        }
+                        if (polygons)
+                            intersecting_tower_idxs.emplace_back(tower_hulls_other.size());
+                    };
+
+                    if (!printable_polys.empty() && !diff(Polygons{tower_poly}, printable_polys).empty()) {
+                        report_tower_err((boost::format(L("Prime tower for %1% is partially outside the printable area.")) % instance.model_instance->get_object()->name).str());
+                    }
+                    if (!bed_excluded_area.empty() && !intersection(bed_excluded_area, Polygons{tower_poly}).empty()) {
+                        report_tower_err((boost::format(L("Prime tower for %1% is too close to an exclusion area.")) % instance.model_instance->get_object()->name).str());
+                    }
+                    // Ensure the tower does not physically overlap its own object footprint.
+                    Polygon self_hull_translated = convex_hull_no_offset;
+                    self_hull_translated.translate(instance.shift - print_object->center_offset());
+                    if (!intersection(self_hull_translated, tower_poly).empty()) {
+                        report_tower_err((boost::format(L("Not enough space to place a prime tower for %1% without colliding with it.")) % instance.model_instance->get_object()->name).str());
+                    }
+                }
+
                 // if output needed, collect indices (inside convex_hulls_other) of intersecting hulls
                 // UNLAYERED_MOD: legacy chunks and cut-plane segments overlap in XY by design, so the
                 // object-vs-object hull test is skipped only for a non-planar machine; every other
                 // printer keeps upstream's sequential-print collision check.
                 if (! print.config().enable_nonplanar.value)
                 for (size_t i = 0; i < convex_hulls_other.size(); ++i) {
-                    if (! intersection(convex_hulls_other[i], convex_hull).empty()) {
+                    const bool obj_vs_obj = !intersection(convex_hulls_other[i], convex_hull).empty();
+                    const bool obj_vs_other_wt = !tower_hulls_other[i].empty() && !intersection(tower_hulls_other[i], convex_hull).empty();
+                    const bool wt_vs_other_obj = !tower_hull.empty() && !intersection(convex_hulls_other[i], tower_hull).empty();
+                    const bool wt_vs_other_wt  = !tower_hull.empty() && !tower_hulls_other[i].empty() && !intersection(tower_hulls_other[i], tower_hull).empty();
+                    if (obj_vs_obj || obj_vs_other_wt || wt_vs_other_obj || wt_vs_other_wt) {
                         bool has_exception = false;
+                        const std::string msg = obj_vs_obj
+                            ? (boost::format(L("%1% is too close to others, and collisions may be caused.")) % instance.model_instance->get_object()->name).str()
+                            : (boost::format(L("%1% or its prime tower is too close to another object or prime tower, and collisions may be caused.")) % instance.model_instance->get_object()->name).str();
                         if (single_object_exception.string.empty()) {
-                            single_object_exception.string = (boost::format(L("%1% is too close to others, and collisions may be caused.")) %instance.model_instance->get_object()->name).str();
-                            // single_object_exception.object = instance.model_instance->get_object();
+                            single_object_exception.string = msg;
                             //ORCA: Pass ModelInstance instead of ModelObject for better selection
                             single_object_exception.object = instance.model_instance;
                             has_exception                  = true;
                         }
                         else {
-                            single_object_exception.string += "\n"+(boost::format(L("%1% is too close to others, and collisions may be caused.")) %instance.model_instance->get_object()->name).str();
-                            // single_object_exception.object = nullptr; 
-                            // ORCA: Keep the first object so jump works
-                            // has_exception                  = true;
+                            single_object_exception.string += "\n" + msg;
                             has_exception                  = true;
                         }
 
                         if (polygons) {
-                            intersecting_idxs.emplace_back(i);
-                            intersecting_idxs.emplace_back(convex_hulls_other.size());
+                            if (obj_vs_obj || wt_vs_other_obj)
+                                intersecting_idxs.emplace_back(i);
+                            if (obj_vs_obj || obj_vs_other_wt)
+                                intersecting_idxs.emplace_back(convex_hulls_other.size());
+                            if (obj_vs_other_wt || wt_vs_other_wt)
+                                intersecting_tower_idxs.emplace_back(i);
+                            if (wt_vs_other_obj || wt_vs_other_wt)
+                                intersecting_tower_idxs.emplace_back(tower_hulls_other.size());
                         }
 
                         if (has_exception) break;
                     }
                 }
-                struct print_instance_info print_info {&instance, convex_hull.bounding_box(), convex_hull};
-                print_info.height = instance.print_object->height();
+                BoundingBox combined_bb = convex_hull.bounding_box();
+                if (!tower_hull.empty())
+                    combined_bb.merge(tower_hull.bounding_box());
+                struct print_instance_info print_info {&instance, combined_bb, convex_hull};
+                print_info.height = std::max(double(instance.print_object->height()), tower_height_scaled);
                 print_info.object_index = find_object_index(print.model(), print_object->model_object());
                 print_instance_with_bounding_box.push_back(std::move(print_info));
                 convex_hulls_other.emplace_back(std::move(convex_hull));
+                tower_hulls_other.emplace_back(std::move(tower_hull));
             }
         }
         if (!intersecting_idxs.empty()) {
@@ -1051,6 +1110,14 @@ StringObjectException Print::sequential_print_clearance_valid(const Print &print
             intersecting_idxs.erase(std::unique(intersecting_idxs.begin(), intersecting_idxs.end()), intersecting_idxs.end());
             for (size_t i : intersecting_idxs) {
                 polygons->emplace_back(std::move(convex_hulls_other[i]));
+            }
+        }
+        if (!intersecting_tower_idxs.empty()) {
+            std::sort(intersecting_tower_idxs.begin(), intersecting_tower_idxs.end());
+            intersecting_tower_idxs.erase(std::unique(intersecting_tower_idxs.begin(), intersecting_tower_idxs.end()), intersecting_tower_idxs.end());
+            for (size_t i : intersecting_tower_idxs) {
+                if (!tower_hulls_other[i].empty())
+                    polygons->emplace_back(std::move(tower_hulls_other[i]));
             }
         }
     }
@@ -2051,7 +2118,7 @@ std::string Print::slicing_errors_message(const SlicingErrors &errors) const
 // Orca: the layering a prime tower needs, all objects sharing their layers over the height they have in common.
 StringObjectException Print::validate_wipe_tower_layering() const
 {
-    if (m_objects.size() < 2)
+    if (m_objects.size() < 2 || m_config.print_sequence == PrintSequence::ByObject)
         return {};
     const bool has_custom_layering = std::any_of(m_objects.begin(), m_objects.end(),
         [](const PrintObject *object) { return object->model_object()->has_custom_layering(); });
@@ -4360,11 +4427,15 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
 
         m_wipe_tower_data.clear();
         m_tool_ordering.clear();
+        m_per_instance_wipe_towers.clear();
         // Orca: _make_wipe_tower() sets it up only for a tower it generates, so none is left from an earlier
         // slicing of the plate, nor uninitialized when the plate turns out to change no filament.
         m_fake_wipe_tower = FakeWipeTower();
         if (this->has_belt_purge_tower() && this->config().print_sequence != PrintSequence::ByObject) {
             this->_plan_belt_purge();   // BELT_MOD
+        }
+        else if (this->use_per_instance_wipe_towers()) {
+            this->_make_per_instance_wipe_towers();
         }
         else if (this->has_wipe_tower()) {
             this->_make_wipe_tower();
@@ -4381,7 +4452,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
         if (m_pipeline_plugin_active) run_pipeline_hook(SlicingPipelineStepPlugin::psWipeTower, nullptr);
     }
 
-    if (this->has_wipe_tower()) {
+    if (this->has_wipe_tower() && this->config().print_sequence != PrintSequence::ByObject) {
         m_fake_wipe_tower.set_pos({ m_config.wipe_tower_x.get_at(m_plate_index), m_config.wipe_tower_y.get_at(m_plate_index) });
         // Validated on every process() run rather than only when the wipe tower step is (re)generated.
         // Moving the tower changes only wipe_tower_x/y, which invalidates psSkirtBrim but not psWipeTower,
@@ -6172,12 +6243,118 @@ bool Print::enable_timelapse_print() const
     return m_config.timelapse_type.value == TimelapseType::tlSmooth;
 }
 
+std::map<ObjectID, Print::PerInstanceTowerPlan> Print::compute_per_instance_wipe_tower_plans() const
+{
+    std::map<ObjectID, PerInstanceTowerPlan> result;
+    if (m_objects.empty() || !this->has_wipe_tower())
+        return result;
+
+    const std::vector<const PrintInstance*> ordering = sort_object_instances_by_model_order(*this);
+    if (ordering.empty())
+        return result;
+
+    const WipeTowerType wt_type = this->wipe_tower_type();
+    const double rotation_deg = m_config.wipe_tower_rotation_angle.value;
+    const unsigned int num_extruders = (unsigned int)m_config.filament_colour.values.size();
+    const bool has_mixed = has_any_mixed_filament(m_config.filament_is_mixed.values);
+    const bool force_tower = this->enable_timelapse_print() ||
+        (m_config.enable_wrapping_detection.value && m_config.wrapping_exclude_area.values.size() > 2);
+    const bool post_wt = this->is_step_done(psWipeTower);
+
+    std::vector<PerInstanceWipeTowerInput> inputs;
+    std::vector<double>                    tower_heights;
+    inputs.reserve(ordering.size());
+    tower_heights.reserve(ordering.size());
+
+    for (const PrintInstance *inst : ordering) {
+        const PrintObject *po = inst->print_object;
+        PerInstanceWipeTowerInput inp;
+
+        Transform3d transform = inst->model_instance->get_matrix();
+        transform.translation().x() = 0.;
+        transform.translation().y() = 0.;
+        inp.instance_hull = po->model_object()->convex_hull_2d(transform);
+        inp.instance_hull.translate(inst->shift - po->center_offset());
+        inp.object_height = unscaled<double>(po->max_z());
+
+        double tower_h = inp.object_height;
+        if (post_wt) {
+            if (const PerInstanceWipeTower *built = this->per_instance_wipe_tower(inst->model_instance->id());
+                built != nullptr && built->data.wipe_tower_mesh_data) {
+                inp.needs_tower = true;
+                inp.tower_local_footprint = built->data.wipe_tower_mesh_data->bottom;
+                if (std::abs(rotation_deg) > EPSILON)
+                    inp.tower_local_footprint.rotate(Geometry::deg2rad(rotation_deg));
+                tower_h = built->height > EPSILON ? built->height : inp.object_height;
+            } else {
+                inp.needs_tower = false;
+            }
+        } else {
+            std::vector<unsigned int> obj_extruders;
+            Print::append_model_object_extruders(*po->model_object(), obj_extruders);
+            Print::append_support_extruders(po->config(), num_extruders, obj_extruders);
+            sort_remove_duplicates(obj_extruders);
+            if (has_mixed)
+                obj_extruders = expand_mixed_filaments(obj_extruders, m_config.filament_is_mixed.values, m_config.filament_mixed_components.values);
+
+            if (obj_extruders.size() > 1 || force_tower) {
+                const WipeTowerFootprint fp = estimate_wipe_tower_footprint(
+                    m_config, wt_type, obj_extruders, po->config().layer_height.value, inp.object_height);
+                if (fp.depth > EPSILON) {
+                    inp.needs_tower = true;
+                    inp.tower_local_footprint = build_estimated_wipe_tower_local_footprint(m_config, wt_type, fp, rotation_deg);
+                }
+            }
+        }
+
+        inputs.emplace_back(std::move(inp));
+        tower_heights.emplace_back(tower_h);
+    }
+
+    if (ordering.size() == 1) {
+        PerInstanceTowerPlan plan;
+        plan.model_instance_id = ordering[0]->model_instance->id();
+        plan.has_tower         = inputs[0].needs_tower;
+        plan.position          = Vec2d(m_config.wipe_tower_x.get_at(m_plate_index), m_config.wipe_tower_y.get_at(m_plate_index));
+        plan.height            = tower_heights[0];
+        plan.local_footprint   = inputs[0].tower_local_footprint;
+        plan.clear             = true;
+        result[plan.model_instance_id] = std::move(plan);
+        return result;
+    }
+
+    const Polygons printable_polys = this->get_extruder_shared_printable_polygon();
+    const BoundingBox printable_bbox = !printable_polys.empty()
+        ? get_extents(printable_polys)
+        : get_extents(Polygon::new_scale(m_config.printable_area.values));
+    const Polygons exclusion_areas = get_bed_excluded_area(m_config);
+
+    auto [skirt_off, _skirt_unused] = this->object_skirt_offset();
+    const coord_t self_gap = scale_(std::max(double(skirt_off), 0.0) + 2.0);
+    const coord_t seq_clearance = this->is_all_objects_are_short()
+        ? scale_(std::max<double>(MAX_OUTER_NOZZLE_DIAMETER, 2.0 * skirt_off))
+        : scale_(m_config.extruder_clearance_radius.value + 2.0 * skirt_off);
+
+    const std::vector<PerInstanceWipeTowerPlacement> placements =
+        place_per_instance_wipe_towers(inputs, printable_bbox, exclusion_areas, self_gap, seq_clearance);
+
+    for (size_t i = 0; i < ordering.size(); ++i) {
+        PerInstanceTowerPlan plan;
+        plan.model_instance_id = ordering[i]->model_instance->id();
+        plan.has_tower         = placements[i].has_tower;
+        plan.position          = placements[i].position;
+        plan.height            = tower_heights[i];
+        plan.local_footprint   = inputs[i].tower_local_footprint;
+        plan.clear             = placements[i].clear;
+        result[plan.model_instance_id] = std::move(plan);
+    }
+
+    return result;
+}
+
 void Print::_make_wipe_tower()
 {
     m_wipe_tower_data.clear();
-
-    // BBS
-    const unsigned int number_of_extruders = (unsigned int)(m_config.filament_colour.values.size());
 
     const bool is_wipe_tower_type2 = this->wipe_tower_type() == WipeTowerType::Type2;
     // Let the ToolOrdering class know there will be initial priming extrusions at the start of the print.
@@ -6194,23 +6371,103 @@ void Print::_make_wipe_tower()
         if (StringObjectException error = this->validate_wipe_tower_layering(); ! error.string.empty())
             throw Slic3r::SlicingError(error.string, error.object ? error.object->id().id : 0);
 
-    // Check whether there are any layers in m_tool_ordering, which are marked with has_wipe_tower,
+    const Vec2f tower_pos(float(m_config.wipe_tower_x.get_at(m_plate_index)),
+                          float(m_config.wipe_tower_y.get_at(m_plate_index)));
+    this->_build_wipe_tower_for_ordering(m_wipe_tower_data, m_fake_wipe_tower, m_objects.front(), tower_pos, true);
+}
+
+void Print::_make_per_instance_wipe_towers()
+{
+    m_per_instance_wipe_towers.clear();
+    m_wipe_tower_data.clear();
+    m_tool_ordering.clear();
+    m_fake_wipe_tower = FakeWipeTower();
+
+    const std::vector<const PrintInstance*> ordering = sort_object_instances_by_model_order(*this);
+    if (ordering.empty())
+        return;
+
+    const auto plans = this->compute_per_instance_wipe_tower_plans();
+    const bool is_wipe_tower_type2 = this->wipe_tower_type() == WipeTowerType::Type2;
+    const unsigned int number_of_extruders = (unsigned int)(m_config.filament_colour.values.size());
+
+    unsigned int prev_extruder_id = (unsigned int)-1;
+    int total_toolchanges = 0;
+    std::vector<float> total_used_filament(number_of_extruders, 0.f);
+
+    for (const PrintInstance *inst : ordering) {
+        PrintObject *po = const_cast<PrintObject*>(inst->print_object);
+        ToolOrdering to(*po, prev_extruder_id, is_wipe_tower_type2);
+        to.sort_and_build_data(*po, prev_extruder_id, is_wipe_tower_type2);
+
+        if (to.first_extruder() == (unsigned int)-1)
+            continue;
+        prev_extruder_id = to.last_extruder();
+
+        if (!to.has_wipe_tower())
+            continue;
+
+        Vec2d tower_pos = Vec2d(m_config.wipe_tower_x.get_at(m_plate_index), m_config.wipe_tower_y.get_at(m_plate_index));
+        if (auto it = plans.find(inst->model_instance->id()); it != plans.end())
+            tower_pos = it->second.position;
+
+        auto entry = std::make_unique<PerInstanceWipeTower>();
+        entry->model_instance_id = inst->model_instance->id();
+        entry->position          = tower_pos;
+        entry->rotation          = m_config.wipe_tower_rotation_angle.value;
+        entry->tool_ordering     = std::move(to);
+
+        this->_build_wipe_tower_for_ordering(entry->data, entry->fake_wipe_tower, po, tower_pos.cast<float>(), true);
+        entry->height = entry->data.height;
+
+        if (entry->data.number_of_toolchanges > 0)
+            total_toolchanges += entry->data.number_of_toolchanges;
+        if (total_used_filament.size() < entry->data.used_filament.size())
+            total_used_filament.resize(entry->data.used_filament.size(), 0.f);
+        for (size_t i = 0; i < entry->data.used_filament.size(); ++i)
+            total_used_filament[i] += entry->data.used_filament[i];
+
+        m_per_instance_wipe_towers[entry->model_instance_id] = std::move(entry);
+    }
+
+    if (!m_per_instance_wipe_towers.empty()) {
+        m_wipe_tower_data.used_filament         = std::move(total_used_filament);
+        m_wipe_tower_data.number_of_toolchanges = total_toolchanges;
+
+        // For a single-instance ByObject plate, also mirror geometry/mesh metadata onto
+        // m_wipe_tower_data so single-tower GUI preview and conflict checks keep working.
+        if (ordering.size() == 1 && m_per_instance_wipe_towers.size() == 1) {
+            const PerInstanceWipeTower &only = *m_per_instance_wipe_towers.begin()->second;
+            m_wipe_tower_data.depth                = only.data.depth;
+            m_wipe_tower_data.width                = only.data.width;
+            m_wipe_tower_data.z_and_depth_pairs    = only.data.z_and_depth_pairs;
+            m_wipe_tower_data.brim_width           = only.data.brim_width;
+            m_wipe_tower_data.height               = only.data.height;
+            m_wipe_tower_data.bbx                  = only.data.bbx;
+            m_wipe_tower_data.rib_offset           = only.data.rib_offset;
+            m_wipe_tower_data.wipe_tower_mesh_data = only.data.wipe_tower_mesh_data;
+            m_fake_wipe_tower                      = only.fake_wipe_tower;
+        }
+    }
+}
+
+void Print::_build_wipe_tower_for_ordering(WipeTowerData &wt_data, FakeWipeTower &fake_wt,
+                                           PrintObject *virtual_layer_owner, const Vec2f &tower_pos,
+                                           bool validate_footprint)
+{
+    const unsigned int number_of_extruders = (unsigned int)(m_config.filament_colour.values.size());
+    const bool is_wipe_tower_type2 = this->wipe_tower_type() == WipeTowerType::Type2;
+
+    // Check whether there are any layers in tool_ordering, which are marked with has_wipe_tower,
     // they print neither object, nor support. Each such layer needs a virtual support layer
-    // counterpart in m_objects.front() so that GCode::collect_layers_to_print picks it up and the
-    // wipe tower G-code is actually emitted for that z. Such layers appear in two scenarios:
-    //   - above the raft, between raft top and the first real object layer
-    //     (see https://github.com/prusa3d/PrusaSlicer/issues/607);
-    //   - between two real wipe-tower layers, when one object is fully floating above another and
-    //     the support_top_z_distance / support_bottom_z_distance gap leaves interior z values with
-    //     neither object nor support (continuity fill in ToolOrdering::fill_wipe_tower_partitions).
-    // The previous implementation only handled the first contiguous run starting at the first
-    // virtual layer, which made the second scenario silently produce empty wipe-tower layers.
+    // counterpart in virtual_layer_owner so that GCode::collect_layers_to_print picks it up and the
+    // wipe tower G-code is actually emitted for that z.
     {
-        auto &support_layers = m_objects.front()->support_layers();
+        auto &support_layers = virtual_layer_owner->support_layers();
         auto it_layer = support_layers.begin();
-        const size_t idx_end = m_wipe_tower_data.tool_ordering.layer_tools().size();
+        const size_t idx_end = wt_data.tool_ordering.layer_tools().size();
         for (size_t i = 0; i < idx_end; ++ i) {
-            LayerTools &lt = const_cast<LayerTools&>(m_wipe_tower_data.tool_ordering.layer_tools()[i]);
+            LayerTools &lt = const_cast<LayerTools&>(wt_data.tool_ordering.layer_tools()[i]);
             if (! (lt.has_wipe_tower && ! lt.has_object && ! lt.has_support))
                 continue;
             while (it_layer != support_layers.end() && (*it_layer)->print_z + EPSILON < lt.print_z)
@@ -6221,9 +6478,9 @@ void Print::_make_wipe_tower()
                 continue;
             }
             lt.has_support = true;
-            double height = lt.print_z - (i == 0 ? 0. : m_wipe_tower_data.tool_ordering.layer_tools()[i-1].print_z);
+            double height = lt.print_z - (i == 0 ? 0. : wt_data.tool_ordering.layer_tools()[i-1].print_z);
             //FIXME the support layer ID is set to -1, as Vojtech hopes it is not being used anyway.
-            it_layer = m_objects.front()->insert_support_layer(it_layer, -1, 0, height, lt.print_z, lt.print_z - 0.5 * height);
+            it_layer = virtual_layer_owner->insert_support_layer(it_layer, -1, 0, height, lt.print_z, lt.print_z - 0.5 * height);
             ++ it_layer;
         }
     }
@@ -6231,8 +6488,9 @@ void Print::_make_wipe_tower()
 
     if (!is_wipe_tower_type2) {
         // in BBL machine, wipe tower is only use to prime extruder. So just use a global wipe volume.
-        WipeTower wipe_tower(m_config, m_plate_index, m_origin, m_wipe_tower_data.tool_ordering.first_extruder(),
-                             m_wipe_tower_data.tool_ordering.empty() ? 0.f : m_wipe_tower_data.tool_ordering.back().print_z, m_wipe_tower_data.tool_ordering.all_extruders());
+        WipeTower wipe_tower(m_config, m_plate_index, m_origin, wt_data.tool_ordering.first_extruder(),
+                             wt_data.tool_ordering.empty() ? 0.f : wt_data.tool_ordering.back().print_z, wt_data.tool_ordering.all_extruders(),
+                             tower_pos);
         // Orca: the tower's first-layer flow follows the user's first-layer flow ratio (BBS reads
         // its initial_layer_flow_ratio here — STUDIO-14254; first_layer_flow_ratio is Orca's analog,
         // default 1.0 in both). Honor the set_other_flow_ratios gate that governs the option
@@ -6240,13 +6498,20 @@ void Print::_make_wipe_tower()
         wipe_tower.set_first_layer_flow_ratio(m_default_object_config.set_other_flow_ratios
                                                   ? float(m_default_region_config.first_layer_flow_ratio)
                                                   : 1.f);
-        wipe_tower.set_has_tpu_filament(this->has_tpu_filament());
+        bool has_tpu = false;
+        for (unsigned int filament_id : wt_data.tool_ordering.all_extruders()) {
+            if (m_config.filament_type.get_at(filament_id) == "TPU") {
+                has_tpu = true;
+                break;
+            }
+        }
+        wipe_tower.set_has_tpu_filament(has_tpu);
         // Per-layer filament->nozzle grouping. sort_and_build_data() above publishes it on the Print
         // for by-layer prints; by-object prints publish only later (psSkirtBrim), so fall back to the
         // ToolOrdering's own copy there. set_extruder() below dereferences it, so it must be set first.
         auto print_group_result = get_layered_nozzle_group_result();
         const MultiNozzleUtils::LayeredNozzleGroupResult &nozzle_group_result =
-            print_group_result ? *print_group_result : m_wipe_tower_data.tool_ordering.get_layered_nozzle_group_result();
+            print_group_result ? *print_group_result : wt_data.tool_ordering.get_layered_nozzle_group_result();
         wipe_tower.set_nozzle_group_result(nozzle_group_result);
         {
             // Orca: acceleration options are object-scope (PrintConfig members in BBS), so resolve
@@ -6271,10 +6536,6 @@ void Print::_make_wipe_tower()
         // Set the extruder & material properties at the wipe tower object.
         for (size_t i = 0; i < number_of_extruders; ++i)
             wipe_tower.set_extruder(i, m_config);
-
-        // BBS: remove priming logic
-        // m_wipe_tower_data.priming = Slic3r::make_unique<std::vector<WipeTower::ToolChangeResult>>(
-        //    wipe_tower.prime((float)this->skirt_first_layer_height(), m_wipe_tower_data.tool_ordering.all_extruders(), false));
 
         std::set<int> used_filament_ids;
 
@@ -6302,7 +6563,7 @@ void Print::_make_wipe_tower()
         std::vector<int>filament_maps = get_filament_maps();
         int layer_idx = -1;
 
-        unsigned int current_filament_id = m_wipe_tower_data.tool_ordering.first_extruder();
+        unsigned int current_filament_id = wt_data.tool_ordering.first_extruder();
         // Initialize NozzleStatusRecorder with the first filament's carousel slot
         {
             auto nozzle = nozzle_group_result.get_nozzle_for_filament(current_filament_id, layer_idx);
@@ -6310,11 +6571,11 @@ void Print::_make_wipe_tower()
                 nozzle_recorder.set_nozzle_status(nozzle->group_id, current_filament_id, nozzle->extruder_id);
         }
 
-        for (auto& layer_tools : m_wipe_tower_data.tool_ordering.layer_tools()) { // for all layers
+        for (auto& layer_tools : wt_data.tool_ordering.layer_tools()) { // for all layers
             ++layer_idx;
 
             if (!layer_tools.has_wipe_tower) continue;
-            bool first_layer = &layer_tools == &m_wipe_tower_data.tool_ordering.front();
+            bool first_layer = &layer_tools == &wt_data.tool_ordering.front();
             wipe_tower.plan_toolchange((float)layer_tools.wipe_tower_print_z, (float)layer_tools.wipe_tower_layer_height, current_filament_id, current_filament_id);
 
             used_filament_ids.insert(layer_tools.extruders.begin(), layer_tools.extruders.end());
@@ -6349,7 +6610,7 @@ void Print::_make_wipe_tower()
                 }
 
                 //During the filament change, the extruder will extrude an extra length of grab_length for the corresponding detection, so the purge can reduce this length.
-                int grab_extruder_id = filament_maps[filament_id] - 1;
+                int grab_extruder_id = (filament_id < filament_maps.size() ? filament_maps[filament_id] : 1) - 1;
                 float grab_purge_volume = m_config.grab_length.get_at(grab_extruder_id) * 2.4; //(diameter/2)^2*PI=2.4
                 volume_to_purge = std::max(0.f, volume_to_purge - grab_purge_volume);
 
@@ -6378,7 +6639,7 @@ void Print::_make_wipe_tower()
                 continue;
             }
 
-            if (&layer_tools == &m_wipe_tower_data.tool_ordering.back() || (&layer_tools + 1)->wipe_tower_partitions == 0)
+            if (&layer_tools == &wt_data.tool_ordering.back() || (&layer_tools + 1)->wipe_tower_partitions == 0)
                 break;
         }
         }
@@ -6392,23 +6653,24 @@ void Print::_make_wipe_tower()
         wipe_tower.set_filament_categories(categories);
 
         // Generate the wipe tower layers.
-        m_wipe_tower_data.tool_changes.reserve(m_wipe_tower_data.tool_ordering.layer_tools().size());
-        wipe_tower.generate_new(m_wipe_tower_data.tool_changes);
-        m_wipe_tower_data.depth      = wipe_tower.get_depth();
-        m_wipe_tower_data.width      = wipe_tower.width();
-        m_wipe_tower_data.brim_width = wipe_tower.get_brim_width();
-        m_wipe_tower_data.bbx = wipe_tower.get_bbx();
-        m_wipe_tower_data.rib_offset = wipe_tower.get_rib_offset();
+        wt_data.tool_changes.reserve(wt_data.tool_ordering.layer_tools().size());
+        wipe_tower.generate_new(wt_data.tool_changes);
+        wt_data.depth      = wipe_tower.get_depth();
+        wt_data.width      = wipe_tower.width();
+        wt_data.brim_width = wipe_tower.get_brim_width();
+        wt_data.height     = wipe_tower.get_height();
+        wt_data.bbx        = wipe_tower.get_bbx();
+        wt_data.rib_offset = wipe_tower.get_rib_offset();
 
         // Unload the current filament over the purge tower.
-        coordf_t layer_height = m_objects.front()->config().layer_height.value;
+        coordf_t layer_height = virtual_layer_owner->config().layer_height.value;
         bool generate_final_purge = true;
-        if (m_wipe_tower_data.tool_ordering.back().wipe_tower_partitions > 0) {
+        if (wt_data.tool_ordering.back().wipe_tower_partitions > 0) {
             // The wipe tower goes up to the last layer of the print.
             if (wipe_tower.layer_finished()) {
                 // The wipe tower is printed to the top of the print and it has no space left for the final extruder purge.
                 // Lift Z to the next layer.
-                wipe_tower.set_layer(float(m_wipe_tower_data.tool_ordering.back().print_z + layer_height), float(layer_height), 0, false,
+                wipe_tower.set_layer(float(wt_data.tool_ordering.back().print_z + layer_height), float(layer_height), 0, false,
                                      true);
             } else {
                 // There is yet enough space at this layer of the wipe tower for the final purge.
@@ -6416,23 +6678,23 @@ void Print::_make_wipe_tower()
         } else {
             // The wipe tower does not reach the last print layer.
             // Skip final purge to avoid generating purge lines in mid-air.
-            assert(m_wipe_tower_data.tool_ordering.back().wipe_tower_partitions == 0);
+            assert(wt_data.tool_ordering.back().wipe_tower_partitions == 0);
             generate_final_purge = false;
         }
-        m_wipe_tower_data.final_purge = generate_final_purge
+        wt_data.final_purge = generate_final_purge
             ? Slic3r::make_unique<WipeTower::ToolChangeResult>(wipe_tower.tool_change((unsigned int)(-1)))
             : Slic3r::make_unique<WipeTower::ToolChangeResult>();
 
-        m_wipe_tower_data.used_filament         = wipe_tower.get_used_filament();
-        m_wipe_tower_data.number_of_toolchanges = wipe_tower.get_number_of_toolchanges();
-        m_wipe_tower_data.construct_mesh(wipe_tower.width(), wipe_tower.get_depth(), wipe_tower.get_height(), wipe_tower.get_brim_width(), config().wipe_tower_wall_type.value == WipeTowerWallType::wtwRib,
-                                         wipe_tower.get_rib_width(), wipe_tower.get_rib_length(), config().wipe_tower_fillet_wall.value);
-        const Vec3d origin                      = this->get_plate_origin();
-        m_fake_wipe_tower.rib_offset = wipe_tower.get_rib_offset();
-        m_fake_wipe_tower.set_fake_extrusion_data(wipe_tower.position() + m_fake_wipe_tower.rib_offset, wipe_tower.width(), wipe_tower.get_height(), wipe_tower.get_layer_height(),
-                                                  m_wipe_tower_data.depth,
-                                                  m_wipe_tower_data.brim_width, {scale_(origin.x()), scale_(origin.y())});
-        m_fake_wipe_tower.outer_wall = wipe_tower.get_outer_wall();
+        wt_data.used_filament         = wipe_tower.get_used_filament();
+        wt_data.number_of_toolchanges = wipe_tower.get_number_of_toolchanges();
+        wt_data.construct_mesh(wipe_tower.width(), wipe_tower.get_depth(), wipe_tower.get_height(), wipe_tower.get_brim_width(), config().wipe_tower_wall_type.value == WipeTowerWallType::wtwRib,
+                               wipe_tower.get_rib_width(), wipe_tower.get_rib_length(), config().wipe_tower_fillet_wall.value);
+        const Vec3d origin            = this->get_plate_origin();
+        fake_wt.rib_offset = wipe_tower.get_rib_offset();
+        fake_wt.set_fake_extrusion_data(wipe_tower.position() + fake_wt.rib_offset, wipe_tower.width(), wipe_tower.get_height(), wipe_tower.get_layer_height(),
+                                        wt_data.depth,
+                                        wt_data.brim_width, {scale_(origin.x()), scale_(origin.y())});
+        fake_wt.outer_wall = wipe_tower.get_outer_wall();
     } else {
         // Get wiping matrix to get number of extruders and convert vector<double> to vector<float>:
         std::vector<float> flush_matrix(cast<float>(m_config.flush_volumes_matrix.values));
@@ -6453,30 +6715,27 @@ void Print::_make_wipe_tower()
         }
         // Initialize the wipe tower.
         WipeTower2 wipe_tower(m_config, m_default_region_config, m_plate_index, m_origin, wipe_volumes,
-                              m_wipe_tower_data.tool_ordering.first_extruder());
-
-        // wipe_tower.set_retract();
-        // wipe_tower.set_zhop();
+                              wt_data.tool_ordering.first_extruder(), tower_pos);
 
         // Set the extruder & material properties at the wipe tower object.
         for (size_t i = 0; i < number_of_extruders; ++i)
             wipe_tower.set_extruder(i, m_config);
 
-        m_wipe_tower_data.priming = Slic3r::make_unique<std::vector<WipeTower::ToolChangeResult>>(
-            wipe_tower.prime((float)this->skirt_first_layer_height(), m_wipe_tower_data.tool_ordering.all_extruders(), false));
+        wt_data.priming = Slic3r::make_unique<std::vector<WipeTower::ToolChangeResult>>(
+            wipe_tower.prime((float)this->skirt_first_layer_height(), wt_data.tool_ordering.all_extruders(), false));
 
         // Lets go through the wipe tower layers and determine pairs of extruder changes for each
         // to pass to wipe_tower (so that it can use it for planning the layout of the tower)
         {
-            unsigned int current_extruder_id = m_wipe_tower_data.tool_ordering.all_extruders().back();
-            for (auto &layer_tools : m_wipe_tower_data.tool_ordering.layer_tools()) { // for all layers
+            unsigned int current_extruder_id = wt_data.tool_ordering.all_extruders().back();
+            for (auto &layer_tools : wt_data.tool_ordering.layer_tools()) { // for all layers
                 if (!layer_tools.has_wipe_tower)
                     continue;
-                bool first_layer = &layer_tools == &m_wipe_tower_data.tool_ordering.front();
+                bool first_layer = &layer_tools == &wt_data.tool_ordering.front();
                 wipe_tower.plan_toolchange((float) layer_tools.wipe_tower_print_z, (float) layer_tools.wipe_tower_layer_height, current_extruder_id,
                                            current_extruder_id, false);
                 for (const auto extruder_id : layer_tools.extruders) {
-                    if ((first_layer && extruder_id == m_wipe_tower_data.tool_ordering.all_extruders().back()) || extruder_id !=
+                    if ((first_layer && extruder_id == wt_data.tool_ordering.all_extruders().back()) || extruder_id !=
                         current_extruder_id) {
                         float volume_to_wipe = m_config.prime_volume;
                         if (m_config.purge_in_prime_tower && m_config.single_extruder_multi_material) {
@@ -6500,31 +6759,31 @@ void Print::_make_wipe_tower()
                     }
                 }
                 layer_tools.wiping_extrusions().ensure_perimeters_infills_order(*this);
-                if (&layer_tools == &m_wipe_tower_data.tool_ordering.back() || (&layer_tools + 1)->wipe_tower_partitions == 0)
+                if (&layer_tools == &wt_data.tool_ordering.back() || (&layer_tools + 1)->wipe_tower_partitions == 0)
                     break;
             }
         }
 
         // Generate the wipe tower layers.
-        m_wipe_tower_data.tool_changes.reserve(m_wipe_tower_data.tool_ordering.layer_tools().size());
-        wipe_tower.generate(m_wipe_tower_data.tool_changes);
-        m_wipe_tower_data.depth             = wipe_tower.get_depth();
-        m_wipe_tower_data.width             = wipe_tower.width();
-        m_wipe_tower_data.z_and_depth_pairs = wipe_tower.get_z_and_depth_pairs();
-        m_wipe_tower_data.brim_width        = wipe_tower.get_brim_width();
-        m_wipe_tower_data.height            = wipe_tower.get_wipe_tower_height();
-        m_wipe_tower_data.bbx               = wipe_tower.get_bbx();
-        m_wipe_tower_data.rib_offset        = wipe_tower.get_rib_offset();
+        wt_data.tool_changes.reserve(wt_data.tool_ordering.layer_tools().size());
+        wipe_tower.generate(wt_data.tool_changes);
+        wt_data.depth             = wipe_tower.get_depth();
+        wt_data.width             = wipe_tower.width();
+        wt_data.z_and_depth_pairs = wipe_tower.get_z_and_depth_pairs();
+        wt_data.brim_width        = wipe_tower.get_brim_width();
+        wt_data.height            = wipe_tower.get_wipe_tower_height();
+        wt_data.bbx               = wipe_tower.get_bbx();
+        wt_data.rib_offset        = wipe_tower.get_rib_offset();
 
         // Unload the current filament over the purge tower.
-        coordf_t layer_height = m_objects.front()->config().layer_height.value;
+        coordf_t layer_height = virtual_layer_owner->config().layer_height.value;
         bool generate_final_purge = true;
-        if (m_wipe_tower_data.tool_ordering.back().wipe_tower_partitions > 0) {
+        if (wt_data.tool_ordering.back().wipe_tower_partitions > 0) {
             // The wipe tower goes up to the last layer of the print.
             if (wipe_tower.layer_finished()) {
                 // The wipe tower is printed to the top of the print and it has no space left for the final extruder purge.
                 // Lift Z to the next layer.
-                wipe_tower.set_layer(float(m_wipe_tower_data.tool_ordering.back().print_z + layer_height), float(layer_height), 0, false,
+                wipe_tower.set_layer(float(wt_data.tool_ordering.back().print_z + layer_height), float(layer_height), 0, false,
                                      true);
             } else {
                 // There is yet enough space at this layer of the wipe tower for the final purge.
@@ -6533,48 +6792,47 @@ void Print::_make_wipe_tower()
             // The tower stops below the last print layer, but a single-extruder MMU still has to unload the last
             // filament. Unload at the object's top layer so the nozzle doesn't descend into the part on its way
             // to the tower.
-            wipe_tower.set_layer(float(m_wipe_tower_data.tool_ordering.back().print_z), float(layer_height), 0, false, true);
+            wipe_tower.set_layer(float(wt_data.tool_ordering.back().print_z), float(layer_height), 0, false, true);
         } else {
             // The wipe tower does not reach the last print layer and nothing needs unloading: without SEMM the
             // final purge only rams, with no retraction or parking, so it would just extrude in mid-air.
             // Skip final purge to avoid generating purge lines in mid-air.
             generate_final_purge = false;
         }
-        m_wipe_tower_data.final_purge = generate_final_purge
+        wt_data.final_purge = generate_final_purge
             ? Slic3r::make_unique<WipeTower::ToolChangeResult>(wipe_tower.tool_change((unsigned int)(-1)))
             : Slic3r::make_unique<WipeTower::ToolChangeResult>();
 
-        m_wipe_tower_data.used_filament         = wipe_tower.get_used_filament();
-        m_wipe_tower_data.number_of_toolchanges = wipe_tower.get_number_of_toolchanges();
+        wt_data.used_filament         = wipe_tower.get_used_filament();
+        wt_data.number_of_toolchanges = wipe_tower.get_number_of_toolchanges();
         // Only a cone wall prints the stabilization cone, whatever cone angle the config holds.
         const float cone_angle = config().wipe_tower_wall_type.value == WipeTowerWallType::wtwCone ?
                                      static_cast<float>(config().wipe_tower_cone_angle.value) : 0.f;
-        m_wipe_tower_data.construct_mesh(wipe_tower.width(), wipe_tower.get_depth(),
-                                         wipe_tower.get_wipe_tower_height(), wipe_tower.get_brim_width(),
-                                         config().wipe_tower_wall_type.value == WipeTowerWallType::wtwRib,
-                                         wipe_tower.get_rib_width(), wipe_tower.get_rib_length(),
-                                         config().wipe_tower_fillet_wall.value, cone_angle);
+        wt_data.construct_mesh(wipe_tower.width(), wipe_tower.get_depth(),
+                               wipe_tower.get_wipe_tower_height(), wipe_tower.get_brim_width(),
+                               config().wipe_tower_wall_type.value == WipeTowerWallType::wtwRib,
+                               wipe_tower.get_rib_width(), wipe_tower.get_rib_length(),
+                               config().wipe_tower_fillet_wall.value, cone_angle);
         const Vec3d origin                      = Vec3d::Zero();
         // FakeWipeTower::pos is a bed-frame translation applied after rotation
         // (getFakeExtrusionPathsFromWipeTower2 rotates about the local origin), so the
         // tower-local rib offset must be rotated into the bed frame first.
-        m_fake_wipe_tower.rib_offset = Eigen::Rotation2Df(Geometry::deg2rad((float)config().wipe_tower_rotation_angle.value)) *
-                                       wipe_tower.get_rib_offset();
-        m_fake_wipe_tower.set_fake_extrusion_data(wipe_tower.position() + m_fake_wipe_tower.rib_offset, wipe_tower.width(), wipe_tower.get_wipe_tower_height(),
-                                                  config().initial_layer_print_height, m_wipe_tower_data.depth,
-                                                  m_wipe_tower_data.z_and_depth_pairs, m_wipe_tower_data.brim_width,
-                                                  config().wipe_tower_rotation_angle, cone_angle,
-                                                  {scale_(origin.x()), scale_(origin.y())});
+        fake_wt.rib_offset = Eigen::Rotation2Df(Geometry::deg2rad((float)config().wipe_tower_rotation_angle.value)) *
+                             wipe_tower.get_rib_offset();
+        fake_wt.set_fake_extrusion_data(wipe_tower.position() + fake_wt.rib_offset, wipe_tower.width(), wipe_tower.get_wipe_tower_height(),
+                                        config().initial_layer_print_height, wt_data.depth,
+                                        wt_data.z_and_depth_pairs, wt_data.brim_width,
+                                        config().wipe_tower_rotation_angle, cone_angle,
+                                        {scale_(origin.x()), scale_(origin.y())});
     }
 
     // The clamps and checks above work from estimates; re-test the exact generated footprint
     // so an off-plate tower fails with a clear error instead of exporting unprintable G-code
     // (validate() only sees the mesh on its next run).
-    if (m_wipe_tower_data.wipe_tower_mesh_data) {
-        Polygon footprint = m_wipe_tower_data.wipe_tower_mesh_data->bottom; // includes brim and rib offset
+    if (validate_footprint && wt_data.wipe_tower_mesh_data) {
+        Polygon footprint = wt_data.wipe_tower_mesh_data->bottom; // includes brim and rib offset
         footprint.rotate(Geometry::deg2rad(m_config.wipe_tower_rotation_angle.value));
-        footprint.translate(Point(scale_(m_config.wipe_tower_x.get_at(m_plate_index)),
-                                  scale_(m_config.wipe_tower_y.get_at(m_plate_index))));
+        footprint.translate(Point(scale_(tower_pos.x()), scale_(tower_pos.y())));
         const Polygons printable_polys = this->get_extruder_shared_printable_polygon();
         if (!printable_polys.empty() && !diff(Polygons{footprint}, printable_polys).empty()) {
             const BoundingBox fp = get_extents(footprint);
