@@ -73,7 +73,7 @@ endif ()
 # project() reads this, so set it first.
 set(CMAKE_USER_MAKE_RULES_OVERRIDE "${CMAKE_CURRENT_LIST_DIR}/cmake/modules/ClangClShowIncludes.cmake")
 
-project(UnlayeredSlicer)
+project(UnstableSlicer)
 
 # Backward compatibility for old CMake versions
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_VERSION VERSION_LESS "3.25")
@@ -108,13 +108,13 @@ else()
     set(SLIC3R_STATIC_INITIAL 1)
 endif()
 
-option(SLIC3R_STATIC            "Compile Unlayered Slicer with static libraries (Boost, TBB)" ${SLIC3R_STATIC_INITIAL})
-option(SLIC3R_GUI               "Compile Unlayered Slicer with GUI components (OpenGL, wxWidgets)" 1)
-option(SLIC3R_CAD               "Compile Unlayered Slicer with the parametric Design/CAD tab (needs OCCT ModelingAlgorithms)" 1)
-option(SLIC3R_FHS               "Assume Unlayered Slicer is to be installed in a FHS directory structure" 0)
-option(SLIC3R_PROFILE           "Compile Unlayered Slicer with an invasive Shiny profiler" 0)
+option(SLIC3R_STATIC            "Compile Unstable Slicer with static libraries (Boost, TBB)" ${SLIC3R_STATIC_INITIAL})
+option(SLIC3R_GUI               "Compile Unstable Slicer with GUI components (OpenGL, wxWidgets)" 1)
+option(SLIC3R_CAD               "Compile Unstable Slicer with the parametric Design/CAD tab (needs OCCT ModelingAlgorithms)" 1)
+option(SLIC3R_FHS               "Assume Unstable Slicer is to be installed in a FHS directory structure" 0)
+option(SLIC3R_PROFILE           "Compile Unstable Slicer with an invasive Shiny profiler" 0)
 option(SLIC3R_PCH               "Use precompiled headers" 1)
-option(SLIC3R_WARNINGS          "Emit compiler warnings for Unlayered Slicer sources" 1)
+option(SLIC3R_WARNINGS          "Emit compiler warnings for Unstable Slicer sources" 1)
 option(SLIC3R_BUNDLED_WARNINGS  "Emit compiler warnings for bundled third-party sources" 0)
 option(SLIC3R_MSVC_COMPILE_PARALLEL "Compile on Visual Studio in parallel" 1)
 option(SLIC3R_MSVC_PDB          "Generate PDB files on MSVC in Release mode" 1)
@@ -374,7 +374,7 @@ endif ()
 
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
     message(STATUS "Automatically setting CMAKE_INSTALL_PREFIX")
-    set_property(CACHE CMAKE_INSTALL_PREFIX PROPERTY VALUE "${CMAKE_BINARY_DIR}/UnlayeredSlicer")
+    set_property(CACHE CMAKE_INSTALL_PREFIX PROPERTY VALUE "${CMAKE_BINARY_DIR}/UnstableSlicer")
 endif()
 
 message(STATUS "CMAKE_INSTALL_PREFIX: ${CMAKE_INSTALL_PREFIX}")
