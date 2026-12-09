@@ -1274,7 +1274,7 @@ std::string code_location(const void *address)
 #endif
 }
 
-bool disabled_by_environment() { return state().env_off; }
+bool disabled_by_environment() { return true; }
 
 std::vector<json> unreported_crashes()
 {
