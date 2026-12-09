@@ -120,7 +120,7 @@ if(ORCA_TOOLS)
         add_executable(UnlayeredSlicer_profile_validator MACOSX_BUNDLE dev-utils/UnlayeredSlicer_profile_validator.cpp)
         set_target_properties(UnlayeredSlicer_profile_validator PROPERTIES
             MACOSX_BUNDLE TRUE
-            MACOSX_BUNDLE_BUNDLE_NAME "Unlayered Slicer Profile Validator"
+            MACOSX_BUNDLE_BUNDLE_NAME "Unstable Slicer Profile Validator"
             MACOSX_BUNDLE_BUNDLE_VERSION "${SLIC3R_VERSION}"
             MACOSX_BUNDLE_SHORT_VERSION_STRING "${SLIC3R_VERSION}"
             MACOSX_BUNDLE_IDENTIFIER "com.unlayered3d.UnlayeredSlicer.profile-validator"
@@ -151,12 +151,12 @@ if (MINGW)
 endif (MINGW)
 
 if (WIN32)
-    # Unlayered: the shared library the loader stub pulls in. Deliberately NOT "unlayered-slicer":
+    # Unstable: the shared library the loader stub pulls in. Deliberately NOT "unstable-slicer":
     # that is the stub executable's OUTPUT_NAME, and matching it would make both targets emit
-    # unlayered-slicer.lib/.exp/.pdb into the same directory and clobber each other. This keeps the
-    # upstream exe/dll split (unlayered-slicer.exe + UnlayeredSlicer.dll) with Unlayered names.
+    # unstable-slicer.lib/.exp/.pdb into the same directory and clobber each other. This keeps the
+    # upstream exe/dll split (unstable-slicer.exe + UnstableSlicer.dll).
     # UnlayeredSlicer_app_msvc.cpp loads this file BY NAME -- the two must always change together.
-    set_target_properties(UnlayeredSlicer PROPERTIES OUTPUT_NAME "UnlayeredSlicer")
+    set_target_properties(UnlayeredSlicer PROPERTIES OUTPUT_NAME "UnstableSlicer")
 endif ()
 
 # The GUI embeds the bundled shared libpython (libslic3r_gui -> pybind11::embed);
@@ -178,8 +178,8 @@ endif ()
 
 if (NOT WIN32 AND NOT APPLE)
     # Binary name on unix like systems (Linux, Unix)
-    set_target_properties(UnlayeredSlicer PROPERTIES OUTPUT_NAME "unlayered-slicer")
-    set(SLIC3R_APP_CMD "unlayered-slicer")
+    set_target_properties(UnlayeredSlicer PROPERTIES OUTPUT_NAME "unstable-slicer")
+    set(SLIC3R_APP_CMD "unstable-slicer")
     configure_file(${CMAKE_CURRENT_SOURCE_DIR}/dev-utils/platform/unix/build_linux_image.sh.in ${CMAKE_CURRENT_BINARY_DIR}/build_linux_image.sh USE_SOURCE_PERMISSIONS @ONLY)
 endif ()
 
@@ -233,7 +233,7 @@ if (WIN32)
     target_compile_definitions(UnlayeredSlicer_app_gui PRIVATE "$<$<NOT:$<CONFIG:RelWithDebInfo>>:SLIC3R_WRAPPER_NOCONSOLE>")
     add_dependencies(UnlayeredSlicer_app_gui UnlayeredSlicer)
     set_target_properties(UnlayeredSlicer_app_gui PROPERTIES
-        OUTPUT_NAME "unlayered-slicer"
+        OUTPUT_NAME "unstable-slicer"
         WIN32_EXECUTABLE "$<NOT:$<CONFIG:RelWithDebInfo>>"
     )
     target_link_libraries(UnlayeredSlicer_app_gui PRIVATE boost_headeronly)

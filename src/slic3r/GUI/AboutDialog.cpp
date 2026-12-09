@@ -287,8 +287,7 @@ AboutDialog::AboutDialog()
     text_sizer_horiz->Add( 0, 0, 0, wxLEFT, FromDIP(20));
 
     std::vector<wxString> text_list;
-    text_list.push_back(_L("Unlayered Slicer is developed by Unlayered 3D."));
-    text_list.push_back(_L("It is derived from OrcaSlicer, which builds on BambuStudio, PrusaSlicer and SuperSlicer."));
+    text_list.push_back(_L("Unstable Slicer is derived from Unlayered Slicer and OrcaSlicer, which builds on BambuStudio, PrusaSlicer and SuperSlicer."));
     text_list.push_back(_L("PrusaSlicer is based on Slic3r, created by Alessandro Ranellucci with the help of many contributors."));
 
     text_sizer->Add( 0, 0, 0, wxTOP, FromDIP(33));

@@ -829,8 +829,8 @@ REM worked out the same way in either run.
 :summary
     for %%p in ("!DEP_TREE!") do set "dep_full=%%~fp"
     REM The binary only leaves the build tree when it is installed.
-    set "slicer_exe=%build_dir%\src\%build_type%\unlayered-slicer.exe"
-    if "%install_slicer%" == "ON" set "slicer_exe=%build_dir%\UnlayeredSlicer\unlayered-slicer.exe"
+    set "slicer_exe=%build_dir%\src\%build_type%\unstable-slicer.exe"
+    if "%install_slicer%" == "ON" set "slicer_exe=%build_dir%\UnlayeredSlicer\unstable-slicer.exe"
     for %%p in ("!slicer_exe!") do set "slicer_full=%%~fp"
     REM The 2026 generator writes UnlayeredSlicer.slnx, the releases before it
     REM UnlayeredSlicer.sln. A file already there wins, in case an older CMake
@@ -855,7 +855,7 @@ REM worked out the same way in either run.
     )
 
     if "%build_deps%" == "ON" echo   Dependencies  !dep_full!
-    if "%build_slicer%" == "ON" if "%linked%" == "ON" echo   UnlayeredSlicer    !slicer_full!
+    if "%build_slicer%" == "ON" if "%linked%" == "ON" echo   UnstableSlicer     !slicer_full!
     if "%build_slicer%" == "ON" if not "%linked%" == "ON" echo   Target        %slicer_target%
     if "%build_slicer%" == "ON" if not "%using_ninja%" == "ON" echo   Solution      %build_full%\!solution!
     if "%pack_deps%" == "ON" if defined bundle echo   Bundle        !bundle!

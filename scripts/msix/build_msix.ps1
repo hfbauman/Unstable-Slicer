@@ -9,7 +9,7 @@ Requires the Windows SDK (makeappx.exe) unless -StageOnly is used.
 #>
 param(
     [string]$InstallDir = "build/UnlayeredSlicer",
-    [string]$OutputPath = "build/Unlayered_Slicer_Windows_MSIX.msix",
+    [string]$OutputPath = "build/Unstable_Slicer_Windows_MSIX.msix",
     [ValidateSet("x64", "arm64")]
     [string]$Architecture = "x64",
     [string]$StagingDir = "",
@@ -31,8 +31,8 @@ if ($versionContent -notmatch 'set\(UNLAYERED_VERSION "(\d+)\.(\d+)\.(\d+)') {
 $msixVersion = "$($Matches[1]).$($Matches[2]).$($Matches[3]).0"
 Write-Output "MSIX version: $msixVersion"
 
-if (-not (Test-Path (Join-Path $InstallDir 'unlayered-slicer.exe'))) {
-    throw "unlayered-slicer.exe not found in '$InstallDir' - build the install tree first"
+if (-not (Test-Path (Join-Path $InstallDir 'unstable-slicer.exe'))) {
+    throw "unstable-slicer.exe not found in '$InstallDir' - build the install tree first"
 }
 
 if ([string]::IsNullOrEmpty($StagingDir)) {

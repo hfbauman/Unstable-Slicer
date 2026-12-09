@@ -2,7 +2,7 @@
 APPIMAGETOOLURL="https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$(uname -m).AppImage"
 REPO_ROOT="@CMAKE_SOURCE_DIR@"
 
-# APP_KEY is the display name and may contain a space ("Unlayered Slicer"), so every
+# APP_KEY is the display name and may contain a space ("Unstable Slicer"), so every
 # use of it has to be quoted; APP_CMD never contains one, which is why it -- not the
 # key -- names the files inside the AppDir. The icon and metainfo assets are named
 # after the one-word app id.

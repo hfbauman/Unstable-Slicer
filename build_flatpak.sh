@@ -268,7 +268,7 @@ echo -e "${YELLOW}Building Flatpak package...${NC}"
 echo -e "This may take a while (30+ minutes depending on your system)..."
 echo ""
 
-BUNDLE_NAME="Unlayered_Slicer_Linux_flatpak_${VER}_${ARCH}.flatpak"
+BUNDLE_NAME="Unstable_Slicer_Linux_flatpak_${VER}_${ARCH}.flatpak"
 
 # Remove any existing bundle
 rm -f "$BUNDLE_NAME"
