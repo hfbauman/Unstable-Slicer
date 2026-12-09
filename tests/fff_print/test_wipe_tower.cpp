@@ -1421,3 +1421,38 @@ TEST_CASE("ByObject with a single multi-filament object respects wipe_tower_x an
     CHECK_THAT(wt->position.x(), Catch::Matchers::WithinAbs(140.0, 1e-3));
     CHECK_THAT(wt->position.y(), Catch::Matchers::WithinAbs(140.0, 1e-3));
 }
+
+TEST_CASE("ByObject prints a separate Type2 prime tower for each multi-filament object", "[WipeTower][ByObject]")
+{
+    const bool semm_priming = GENERATE(false, true);
+    CAPTURE(semm_priming);
+
+    DynamicPrintConfig config = by_object_prime_tower_config();
+    config.set_deserialize_strict({
+        { "wipe_tower_type",                      "type2" },
+        { "single_extruder_multi_material_priming", semm_priming ? "1" : "0" }
+    });
+
+    Model model;
+    ModelObject *o1 = add_two_filament_object(model, "Obj1", 40.0, 50.0, 2.0);
+    ModelObject *o2 = add_two_filament_object(model, "Obj2", 40.0, 170.0, 2.0);
+    o1->instances[0]->set_offset(Vec3d(40.0, 50.0, 0.0));
+    o2->instances[0]->set_offset(Vec3d(40.0, 170.0, 0.0));
+
+    Print print;
+    print.apply(model, config);
+    const StringObjectException val_err = print.validate();
+    INFO("validate error: " << val_err.string);
+    REQUIRE(val_err.string.empty());
+
+    // Must export cleanly without WipeTowerIntegration::append_tcr unexpected toolchange error.
+    const std::string gcode = Slic3r::Test::gcode(print);
+    REQUIRE(!gcode.empty());
+    REQUIRE(print.per_instance_wipe_towers().size() == 2);
+    const PerInstanceWipeTower *wt1 = print.per_instance_wipe_tower(o1->instances[0]->id());
+    const PerInstanceWipeTower *wt2 = print.per_instance_wipe_tower(o2->instances[0]->id());
+    REQUIRE(wt1 != nullptr);
+    REQUIRE(wt2 != nullptr);
+    CHECK((wt1->position - wt2->position).norm() > 40.0);
+    CHECK(print.wipe_tower_data().number_of_toolchanges > 0);
+}
