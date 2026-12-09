@@ -212,7 +212,7 @@ jobs:
       - name: Pack portable
         working-directory: ${{ github.workspace }}/build
         shell: cmd
-        run: '"C:/Program Files/7-Zip/7z.exe" a -tzip Unlayered_Slicer_Windows_V${{ steps.version.outputs.ver_pure }}_portable.zip ${{ github.workspace }}/build/UnlayeredSlicer'
+        run: '"C:/Program Files/7-Zip/7z.exe" a -tzip Unstable_Slicer_Windows_V${{ steps.version.outputs.ver_pure }}_portable.zip ${{ github.workspace }}/build/UnstableSlicer'
 
       - name: Pack PDB
         working-directory: ${{ github.workspace }}/build/src/Release

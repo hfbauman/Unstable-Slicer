@@ -8,7 +8,7 @@ Developer Mode loose-layout registration instead:
 Requires the Windows SDK (makeappx.exe) unless -StageOnly is used.
 #>
 param(
-    [string]$InstallDir = "build/UnlayeredSlicer",
+    [string]$InstallDir = "build/UnstableSlicer",
     [string]$OutputPath = "build/Unstable_Slicer_Windows_MSIX.msix",
     [ValidateSet("x64", "arm64")]
     [string]$Architecture = "x64",

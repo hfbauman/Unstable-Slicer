@@ -1,6 +1,6 @@
 @echo off
 
-REM Unlayered Slicer build script for Windows. Run with -h for the options.
+REM Unstable Slicer build script for Windows. Run with -h for the options.
 
 REM ===========================================================================
 REM  Script setup
@@ -39,7 +39,7 @@ REM ===========================================================================
 
 call :add_section "Actions"
 call :add_arg build_deps bool d deps "Download and build the dependencies, needed before -s"
-call :add_arg build_slicer bool s slicer "Build Unlayered Slicer"
+call :add_arg build_slicer bool s slicer "Build Unstable Slicer"
 call :add_arg build_tests bool "" tests "Build the unit tests"
 call :add_arg run_tests bool "" run-tests "Build the unit tests and run them"
 call :add_arg make_installer bool "" installer "Build OrcaSlicer and package it into an NSIS installer"
@@ -69,7 +69,7 @@ call :add_arg slicer_target string "" slicer-target "Build one slicer target ins
 call :add_arg deps_target string t deps-target "Build one dependency instead of all, e.g. dep_Boost"
 call :add_arg no_configure bool "" no-configure "Build the existing tree without configuring"
 call :add_arg no_gettext bool "" no-gettext "Skip regenerating the translations"
-call :add_arg install_slicer bool i install "Install into the build tree's UnlayeredSlicer folder"
+call :add_arg install_slicer bool i install "Install into the build tree's UnstableSlicer folder"
 call :add_arg jobs string j jobs "Limit the build to N parallel jobs"
 call :add_arg clean bool c clean "Remove the trees this run builds, deps with -d, slicer with -s"
 
@@ -708,7 +708,7 @@ if "%pack_deps%" == "ON" (
 
 if "%build_slicer%" == "ON" (
     set "stage=s"
-    echo Building Unlayered Slicer...
+    echo Building Unstable Slicer...
 
     if "%clean%" == "ON" (
         call :clean_tree "%build_dir%"
@@ -830,15 +830,15 @@ REM worked out the same way in either run.
     for %%p in ("!DEP_TREE!") do set "dep_full=%%~fp"
     REM The binary only leaves the build tree when it is installed.
     set "slicer_exe=%build_dir%\src\%build_type%\unstable-slicer.exe"
-    if "%install_slicer%" == "ON" set "slicer_exe=%build_dir%\UnlayeredSlicer\unstable-slicer.exe"
+    if "%install_slicer%" == "ON" set "slicer_exe=%build_dir%\UnstableSlicer\unstable-slicer.exe"
     for %%p in ("!slicer_exe!") do set "slicer_full=%%~fp"
-    REM The 2026 generator writes UnlayeredSlicer.slnx, the releases before it
-    REM UnlayeredSlicer.sln. A file already there wins, in case an older CMake
+    REM The 2026 generator writes UnstableSlicer.slnx, the releases before it
+    REM UnstableSlicer.sln. A file already there wins, in case an older CMake
     REM configured the build.
-    set "solution=UnlayeredSlicer.sln"
-    if "%vs_version%" == "2026" set "solution=UnlayeredSlicer.slnx"
-    if exist "!build_full!\UnlayeredSlicer.sln" set "solution=UnlayeredSlicer.sln"
-    if exist "!build_full!\UnlayeredSlicer.slnx" set "solution=UnlayeredSlicer.slnx"
+    set "solution=UnstableSlicer.sln"
+    if "%vs_version%" == "2026" set "solution=UnstableSlicer.slnx"
+    if exist "!build_full!\UnstableSlicer.sln" set "solution=UnstableSlicer.sln"
+    if exist "!build_full!\UnstableSlicer.slnx" set "solution=UnstableSlicer.slnx"
 
     REM Naming a target builds it and its dependencies, not its dependents,
     REM so only a full build or the executable's own target relinks.
