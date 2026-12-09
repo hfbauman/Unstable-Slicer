@@ -752,3 +752,96 @@ TEST_CASE("A pause in a print by layer runs once at its height", "[GCode]")
         CHECK_THAT(z_after_pause, Catch::Matchers::WithinAbs(5.0, 0.01));
     }
 }
+
+TEST_CASE("Disconnected perimeter groups within a merged island are spatially chained", "[GCode]")
+{
+    DynamicPrintConfig config = Test::multifilament_config(2, {
+        { "layer_height", 0.2 },
+        { "initial_layer_print_height", 0.2 },
+        { "wall_loops", 2 },
+        { "top_shell_layers", 0 },
+        { "bottom_shell_layers", 0 },
+        { "sparse_infill_density", "0%" },
+        { "skirt_loops", 0 },
+        { "brim_type", "no_brim" },
+        { "enable_prime_tower", 0 },
+        { "gcode_comments", 1 }
+    });
+
+    Model model;
+    ModelObject *obj = model.add_object();
+    obj->name = "assembly";
+
+    // Filament 1 base plate spanning X=[0,100], Y=[0,20], Z=[0,0.6].
+    ModelVolume *base = obj->add_volume(make_cube(100., 20., 0.6));
+    base->config.set("extruder", 1);
+
+    // Four disconnected Filament 2 inlays embedded inside the base plate (so Layer::make_slices()
+    // merges all of them into a single lslice island). Added in scrambled X order.
+    const std::vector<double> inlay_xs = { 10., 85., 35., 60. };
+    for (size_t i = 0; i < inlay_xs.size(); ++i) {
+        TriangleMesh m = make_cube(8., 8., 0.6);
+        m.translate(float(inlay_xs[i]), 6.f, 0.f);
+        ModelVolume *v = obj->add_volume(std::move(m));
+        v->config.set("extruder", 2);
+    }
+
+    ModelInstance *inst = obj->add_instance();
+    inst->set_offset(Vec3d(50., 50., 0.));
+
+    Print print;
+    print.apply(model, config);
+    const std::string gcode = Test::gcode(print);
+
+    // Compute the world X centers of the four inlays after placement.
+    const Vec3d obj_offset = model.objects.front()->instances.front()->get_offset();
+    const std::vector<double> sorted_centers = {
+        obj_offset.x() + 14.,
+        obj_offset.x() + 39.,
+        obj_offset.x() + 64.,
+        obj_offset.x() + 89.
+    };
+
+    // Collect the bucket visit sequence for Filament 2 (T1) on the first layer.
+    int current_tool = 0;
+    bool on_first_layer = true;
+    std::vector<int> visits;
+    GCodeReader reader;
+    reader.parse_buffer(gcode, [&](GCodeReader &self, const GCodeReader::GCodeLine &line) {
+        if (!on_first_layer)
+            return;
+        const std::string cmd(line.cmd());
+        if (cmd.size() >= 2 && cmd[0] == 'T' && std::isdigit(static_cast<unsigned char>(cmd[1]))) {
+            current_tool = std::stoi(cmd.substr(1));
+        } else if (line.cmd_is("G1") || line.cmd_is("G0")) {
+            if (line.extruding(self) && line.dist_XY(self) > 0.) {
+                if (self.z() > 0.35 && !visits.empty()) {
+                    on_first_layer = false;
+                    return;
+                }
+                if (current_tool == 1) {
+                    const double x = line.new_X(self);
+                    int best = -1;
+                    double best_d = 1e9;
+                    for (int b = 0; b < 4; ++b) {
+                        const double d = std::abs(x - sorted_centers[b]);
+                        if (d < best_d) {
+                            best_d = d;
+                            best = b;
+                        }
+                    }
+                    REQUIRE(best >= 0);
+                    REQUIRE(best_d < 6.);
+                    if (visits.empty() || visits.back() != best)
+                        visits.push_back(best);
+                }
+            }
+        }
+    });
+
+    // Each inlay must be visited once (all its walls together) and in monotonic spatial order.
+    REQUIRE(visits.size() == 4);
+    const bool ascending  = (visits == std::vector<int>{ 0, 1, 2, 3 });
+    const bool descending = (visits == std::vector<int>{ 3, 2, 1, 0 });
+    CHECK((ascending || descending));
+}
