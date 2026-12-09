@@ -4163,7 +4163,10 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
             if (!find_fist_non_support_filament && tool_ordering.first_extruder() != (unsigned int) -1) {
                 //BBS: try to find the non-support filament extruder if is multi color and initial_extruder is support filament
                 if (initial_extruder_id == (unsigned int) -1) {
-                    initial_extruder_id = tool_ordering.first_extruder();
+                    const bool inst_has_wt = (inst_wt != nullptr && inst_wt->data.tool_ordering.has_wipe_tower());
+                    initial_extruder_id = (wipe_tower_type == WipeTowerType::Type2 && inst_has_wt && !print.config().single_extruder_multi_material_priming)
+                        ? tool_ordering.all_extruders().back()
+                        : tool_ordering.first_extruder();
                     first_has_extrude_print_object = print_object_instance_sequential_active;
                 }
 
@@ -5403,7 +5406,10 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
                     unsigned int new_extruder_id = tool_ordering.first_extruder();
                     if (new_extruder_id == (unsigned int)-1)
                         continue;
-                    initial_extruder_id = new_extruder_id;
+                    const bool will_prime_here = (finished_objects == 0 && wipe_tower_type == WipeTowerType::Type2 && print.config().single_extruder_multi_material_priming);
+                    initial_extruder_id = (wipe_tower_type == WipeTowerType::Type2 && !will_prime_here)
+                        ? tool_ordering.all_extruders().back()
+                        : new_extruder_id;
                     final_extruder_id   = tool_ordering.last_extruder();
                     assert(final_extruder_id != (unsigned int)-1);
                 } else if (&object != prev_object || prev_had_wipe_tower || tool_ordering.first_extruder() != final_extruder_id) {
