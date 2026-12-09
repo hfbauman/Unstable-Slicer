@@ -1142,42 +1142,8 @@ void usage_maybe_ask_print_rating(GUI_App &app)
 
 void start_usage_diagnostics(GUI_App &app)
 {
-    UsageTelemetry::start(*app.app_config, s_usage_first_run);
-
-    // Runs even while switched off (each tick is then a no-op), so switching it on in Preferences
-    // needs no restart. app_start on the first tick (30 s in, so the network plug-in has had its
-    // chance to load), then a batch every 5 minutes.
-    const int timer_id = wxWindow::NewControlId();
-    s_usage_timer      = std::make_unique<wxTimer>(&app, timer_id);
-    app.Bind(wxEVT_TIMER, [](wxTimerEvent &) {
-        static int ticks = 0;
-        ++ticks;
-        // Nothing to do mid-shutdown; stop_usage_diagnostics() sends what is left. Nothing goes out
-        // while the setup wizard is open either: its last page asks about diagnostics, and an answer
-        // of "don't send" must mean nothing was ever sent (WebGuideDialog applies it on Finish).
-        if (!UsageTelemetry::enabled() || wxGetApp().is_closing() || wxGetApp().is_running_wizard())
-            return;
-        usage_maybe_ask_print_rating(wxGetApp());
-        if (!s_usage_app_start_sent) {
-            record_usage_app_start();
-            UsageTelemetry::flush();
-        } else if (ticks % 10 == 0)
-            UsageTelemetry::flush();
-    }, timer_id);
-    s_usage_timer->Start(30 * 1000);
-
-    // The hang watchdog's pulse: it stops when the main thread's event loop does. Also beats in
-    // modal loops (wxTimer runs in the common run-loop modes on macOS), so an open dialog is not a hang.
-    const int heartbeat_id = wxWindow::NewControlId();
-    s_usage_heartbeat      = std::make_unique<wxTimer>(&app, heartbeat_id);
-    app.Bind(wxEVT_TIMER, [](wxTimerEvent &) { UsageTelemetry::heartbeat(); }, heartbeat_id);
-    s_usage_heartbeat->Start(5 * 1000);
-    UsageTelemetry::heartbeat();
-
-    // Nothing is collected until the person has made a privacy choice: the setup wizard's privacy
-    // page, or for an installation that never saw it (an update from 0.1.5 or earlier, a setup
-    // closed early) the privacy dialog ask_privacy_choice_once() opens after start-up.
-    // UsageTelemetry::start() has already applied whatever choice exists.
+    // Unstable Slicer: diagnostic/usage reporting to Unlayered is disabled.
+    (void)app;
 }
 
 // The privacy question for an installation without a valid choice: updated from 0.1.5 or earlier
@@ -1188,25 +1154,9 @@ void start_usage_diagnostics(GUI_App &app)
 // has switched diagnostics off (UNLAYERED_NO_TELEMETRY): there is nothing to choose.
 void ask_privacy_choice_once(GUI_App &app, bool wizard_showed)
 {
-    if (wizard_showed || !app.app_config || PrivacyConsent::organization_opt_out())
-        return;
-    const PrivacyConsent::Status status = PrivacyConsent::status(PrivacyConsent::load(*app.app_config), PrivacyConsent::legal_approvals());
-    if (status == PrivacyConsent::Status::Granted || status == PrivacyConsent::Status::Declined)
-        return;
-    int dismissed = 0;
-    try {
-        dismissed = std::stoi(app.app_config->get("privacy_prompt_dismissed"));
-    } catch (...) {}
-    if (dismissed >= 3)
-        return;
-    app.CallAfter([&app, dismissed]() {
-        if (!app.mainframe || app.is_closing())
-            return;
-        if (!run_privacy_setup(app.mainframe, "update_prompt")) {
-            app.app_config->set("privacy_prompt_dismissed", std::to_string(dismissed + 1));
-            app.app_config->save();
-        }
-    });
+    // Unstable Slicer: no Unlayered usage-diagnostics consent prompt.
+    (void)app;
+    (void)wizard_showed;
 }
 
 // Unlayered 2026-10-22: after a crash usage diagnostics did not cover, the next launch asks
@@ -1271,16 +1221,8 @@ protected:
 
 void ask_crash_report_once(GUI_App &app)
 {
-    std::vector<nlohmann::json> crashes = UsageTelemetry::unreported_crashes();
-    if (crashes.empty())
-        return;
-    run_when_no_dialog(app, [&app, crashes]() {
-        CrashReportDialog dlg(app.mainframe, crashes);
-        const bool        send = dlg.ShowModal() == wxID_YES; // closing the window counts as no
-        UsageTelemetry::answer_unreported_crashes(send);
-        BOOST_LOG_TRIVIAL(info) << "crash report: " << crashes.size() << " unreported crash(es), the person said "
-                                << (send ? "send" : "don't send");
-    });
+    // Unstable Slicer: no crash reporting to Unlayered.
+    (void)app;
 }
 
 void stop_usage_diagnostics()
@@ -7282,6 +7224,10 @@ void GUI_App::check_new_version_sf(int by_user)
     // be told about a Windows build. Builds up to 0.1.2 send nothing and are all Windows, which is
     // what the site assumes for them. Nothing else identifies the machine.
     std::string url = app_config->version_check_url();
+    if (url.empty()) {
+        BOOST_LOG_TRIVIAL(info) << "updater: version check URL is not configured; skipping check";
+        return;
+    }
     url += (url.find('?') == std::string::npos ? "?" : "&");
     url += std::string("platform=") + updater_platform() + "&arch=" + updater_arch();
 
@@ -7297,39 +7243,14 @@ void GUI_App::check_new_version_sf(int by_user)
         return;
     }
 
-    // Two one-time reports, so the site can count them whatever the privacy choice: that an update
-    // just installed (?updated=<the version it came from>) and the privacy choice just made
-    // (?choice=private|shared). No identifier goes with them; the site only adds one to a per-day
-    // counter. Each is cleared once the site has answered, so an offline launch reports it next time.
-    // UNLAYERED_NO_TELEMETRY: an organization that switched diagnostics off is told nothing is shared,
-    // so these are dropped, not kept for later.
-    if (PrivacyConsent::organization_opt_out()) {
-        app_config->set(AutoUpdater::UPDATED_REPORT_KEY, "");
-        app_config->set(PrivacyConsent::CHOICE_REPORT_KEY, "");
-    }
+    // Unstable Slicer: never report ?updated=, ?choice=, X-Unlayered-Install, or X-Unlayered-Edition.
+    app_config->set(AutoUpdater::UPDATED_REPORT_KEY, "");
+    app_config->set(PrivacyConsent::CHOICE_REPORT_KEY, "");
     std::string reported_updated, reported_choice;
-    if (std::string from = app_config->get(AutoUpdater::UPDATED_REPORT_KEY);
-        std::regex_match(from, version_tag_matcher()))
-        reported_updated = std::move(from);
-    if (std::string choice = app_config->get(PrivacyConsent::CHOICE_REPORT_KEY); choice == "private" || choice == "shared")
-        reported_choice = std::move(choice);
-    if (!reported_updated.empty())
-        url += "&updated=" + reported_updated;
-    if (!reported_choice.empty())
-        url += "&choice=" + reported_choice;
 
     BOOST_LOG_TRIVIAL(info) << "updater: checking " << url;
 
     auto http = Http::get(url);
-    // The diagnostics install id, so the site can count different installs rather than launches.
-    // Only while diagnostics are on: switching them off (or UNLAYERED_NO_TELEMETRY) drops it. The
-    // site keeps no ids, only a per-day hash sketch that counts how many (USAGE_DIAGNOSTICS.md).
-    if (const std::string install = UsageTelemetry::install_id(); !install.empty())
-        http.header("X-Unlayered-Install", install);
-    // Unlayered's own copies (dev edition, build trees, UNLAYERED_INTERNAL) are counted apart from
-    // customers', on the same rule as the diagnostics channel.
-    if (UsageTelemetry::is_internal_copy())
-        http.header("X-Unlayered-Edition", "dev");
     // Verified TLS: since the manifest can now start an unattended install, it must come from the
     // real site. (Its sha256 is the only check on the installer, so a forged manifest would be a
     // forged installer.)
