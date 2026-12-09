@@ -28,6 +28,7 @@ Key upgrades and changes over upstream Unlayered Slicer and OrcaSlicer:
 - **Independent Unstable Slicer branding:** Distinct shifted-slice emblem, splash/About/app icons, `unstable-slicer.exe` / `UnstableSlicer.dll` binaries, and `build/UnstableSlicer/` install layout.
 - **Unlayered Slicer settings import:** Import printers, filaments, and user presets directly from Unlayered Slicer (alongside OrcaSlicer, PrusaSlicer, Bambu Studio, and others) without modifying existing configs.
 - **Zero Unlayered telemetry or phone-home:** Removed Unlayered usage diagnostics, crash-log uploads, privacy consent prompts, and automatic `unlayered3d.com` version-check pings.
+- **Spatial perimeter-group chaining within merged islands:** Chains disconnected perimeter groups by spatial proximity instead of arbitrary order, reducing unnecessary travel moves across merged islands.
 
 ## Key Features & Differences
 
