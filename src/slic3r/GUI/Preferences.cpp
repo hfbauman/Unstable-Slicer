@@ -2860,42 +2860,7 @@ void PreferencesDialog::create_items()
     });
     g_sizer->Add(item_network_test);
 
-    // Unlayered 0.1.6: usage diagnostics follow the privacy choice (slic3r/Utils/PrivacyConsent.hpp),
-    // made in setup or here. Its own switch, NOT part of stealth mode. Changes apply at once.
-    g_sizer->Add(create_item_title(_L("Privacy")), 1, wxEXPAND);
-    wxString diagnostics_tip = _L("Help us improve reliability and features by sharing application usage, settings, and performance information. Never includes your name, email, account, or 3D models.");
-    if (PrivacyConsent::organization_opt_out())
-        diagnostics_tip += "\n" + _L("Switched off on this computer by your organization (the UNLAYERED_NO_TELEMETRY environment variable).");
-    auto item_usage_diagnostics = create_item_checkbox(_L("Send usage diagnostics"), diagnostics_tip, "usage_diagnostics");
-    g_sizer->Add(item_usage_diagnostics);
-    const wxString program_tip = _L("Get early access to new features. Your shared data, never linked to your name, email, or account, may be used to develop, train, test, evaluate, and improve AI, CAD, slicing, software, manufacturing, and hardware systems.");
-    auto item_improvement_program = create_item_checkbox(_L("Slicing improvement program"), program_tip, "usage_improvement_program");
-    g_sizer->Add(item_improvement_program);
-    {
-        auto add_note = [this, g_sizer](const wxString &text, wxStaticText **out) {
-            auto *line = new wxBoxSizer(wxHORIZONTAL);
-            line->AddSpacer(FromDIP(DESIGN_LEFT_MARGIN));
-            auto *label = new wxStaticText(m_parent, wxID_ANY, text);
-            label->SetFont(::Label::Body_13);
-            label->SetForegroundColour(DESIGN_GRAY600_COLOR);
-            label->Wrap(FromDIP(560));
-            line->Add(label, 0, wxTOP | wxBOTTOM, FromDIP(2));
-            g_sizer->Add(line);
-            if (out)
-                *out = label;
-        };
-        add_note(diagnostics_tip, nullptr);
-        add_note(wxEmptyString, &m_privacy_status);
-        g_sizer->Add(create_item_button(_L("Where you live"), _L("Change") + " " + dots,
-                                        _L("Choose where you live again. You then make your privacy choice again for it."), "",
-                                        [this]() {
-                                            run_privacy_setup(this, "preferences");
-                                            update_privacy_controls();
-                                        }));
-        g_sizer->Add(create_item_button(_L("Privacy policy"), _L("Read Full Privacy Policy"), "", "", []() { PrivacyFlow::open_policy(); }));
-        add_note(_L("Your 3D models, CAD files, and project geometry are not uploaded through usage diagnostics. Unlayered asks you separately, for each model, before uploading one."), nullptr);
-        update_privacy_controls();
-    }
+    // Unstable Slicer: Unlayered usage diagnostics and improvement program UI removed.
 
     // Unlayered: the "Enable Bambu Cloud" option was removed with the Bambu account surface.
     // Bambu printers are used over LAN only; there is no Bambu cloud to opt into.
