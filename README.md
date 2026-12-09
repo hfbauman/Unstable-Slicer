@@ -29,6 +29,7 @@ Key upgrades and changes over upstream Unlayered Slicer and OrcaSlicer:
 - **Unlayered Slicer settings import:** Import printers, filaments, and user presets directly from Unlayered Slicer (alongside OrcaSlicer, PrusaSlicer, Bambu Studio, and others) without modifying existing configs.
 - **Zero Unlayered telemetry or phone-home:** Removed Unlayered usage diagnostics, crash-log uploads, privacy consent prompts, and automatic `unlayered3d.com` version-check pings.
 - **Spatial perimeter-group chaining within merged islands:** Chains disconnected perimeter groups by spatial proximity instead of arbitrary order, reducing unnecessary travel moves across merged islands.
+- **Per-object prime towers for `ByObject` sequential printing:** Generates and arranges dedicated prime/wipe towers per object in sequential (`ByObject`) multi-material prints, with 3D scene visualization, collision-aware arrangement, and accurate wipe-tower estimates.
 
 ## Key Features & Differences
 
