@@ -10018,13 +10018,54 @@ std::string GCode::extrude_perimeters(const Print &print, const std::vector<Obje
                     if (!waits_for_infill(ee))
                         wipe_support->append(*ee);
 
-            for (const ExtrusionEntity* ee : region.perimeters) {
+            auto emit_entity = [&](const ExtrusionEntity *ee) {
                 if (defer_unsupported && waits_for_infill(ee) != unsupported_loops_only)
-                    continue;
+                    return;
                 gcode += this->extrude_entity(*ee, "perimeter", -1., region.perimeters, trafo,
-                                             wipe_support ? &*wipe_support : nullptr);
+                                              wipe_support ? &*wipe_support : nullptr);
                 if (wipe_support)
                     wipe_support->append(*ee);
+            };
+
+            if (region.perimeter_group_sizes.size() > 1) {
+                // Chain disconnected per-surface perimeter groups spatially from the current
+                // nozzle position while preserving each surface's internal wall sequence.
+                struct PerimeterGroup {
+                    size_t begin;
+                    size_t end;
+                    Point  anchor;
+                };
+                std::vector<PerimeterGroup> groups;
+                groups.reserve(region.perimeter_group_sizes.size());
+                size_t offset = 0;
+                for (size_t group_size : region.perimeter_group_sizes) {
+                    const size_t end = std::min(offset + group_size, region.perimeters.size());
+                    for (size_t i = offset; i < end; ++i) {
+                        const ExtrusionEntity *ee = region.perimeters[i];
+                        if (!defer_unsupported || waits_for_infill(ee) == unsupported_loops_only) {
+                            groups.push_back({ offset, end, ee->first_point() });
+                            break;
+                        }
+                    }
+                    offset = end;
+                }
+                if (groups.size() > 1) {
+                    Points group_points;
+                    group_points.reserve(groups.size());
+                    for (const PerimeterGroup &g : groups)
+                        group_points.emplace_back(g.anchor);
+                    const Point start_near = this->last_pos();
+                    for (size_t idx : chain_points(group_points, this->last_pos_defined() ? &start_near : nullptr)) {
+                        for (size_t i = groups[idx].begin; i < groups[idx].end; ++i)
+                            emit_entity(region.perimeters[i]);
+                    }
+                } else if (groups.size() == 1) {
+                    for (size_t i = groups.front().begin; i < groups.front().end; ++i)
+                        emit_entity(region.perimeters[i]);
+                }
+            } else {
+                for (const ExtrusionEntity *ee : region.perimeters)
+                    emit_entity(ee);
             }
         }
     return gcode;
@@ -13431,25 +13472,32 @@ const std::vector<GCode::ObjectByExtruder::Island::Region>& GCode::ObjectByExtru
 
             // Now the most important thing - which extrusion should we print.
             // See function ToolOrdering::get_extruder_overrides for details about the negative numbers hack.
-            if (wiping_entities) {
-                // Apply overrides for this region.
-                for (unsigned int i = 0; i < overrides.size(); ++ i) {
-                    const WipingExtrusions::ExtruderPerCopy *this_override = overrides[i];
+            auto should_emit = [&](size_t i) -> bool {
+                const WipingExtrusions::ExtruderPerCopy *this_override = (i < overrides.size()) ? overrides[i] : nullptr;
+                if (wiping_entities)
                     // This copy (aka object instance) should be printed with this extruder, which overrides the default one.
-                    if (this_override != nullptr && (*this_override)[copy] == int(extruder))
-                        target_eec.emplace_back(entities[i]);
+                    return this_override != nullptr && (*this_override)[copy] == int(extruder);
+                // Normal extrusions (non-overrides) for this region.
+                return this_override == nullptr || (*this_override)[copy] == -int(extruder) - 1;
+            };
+
+            if (iter == 0 && !reg.perimeter_group_sizes.empty()) {
+                std::vector<size_t> &target_group_sizes = by_region_per_copy_cache.back().perimeter_group_sizes;
+                size_t offset = 0;
+                for (size_t group_size : reg.perimeter_group_sizes) {
+                    const size_t before = target_eec.size();
+                    const size_t end    = std::min(offset + group_size, entities.size());
+                    for (size_t i = offset; i < end; ++i)
+                        if (should_emit(i))
+                            target_eec.emplace_back(entities[i]);
+                    if (target_eec.size() > before)
+                        target_group_sizes.emplace_back(target_eec.size() - before);
+                    offset = end;
                 }
             } else {
-                // Apply normal extrusions (non-overrides) for this region.
-                unsigned int i = 0;
-                for (; i < overrides.size(); ++ i) {
-                    const WipingExtrusions::ExtruderPerCopy *this_override = overrides[i];
-                    // This copy (aka object instance) should be printed with this extruder, which shall be equal to the default one.
-                    if (this_override == nullptr || (*this_override)[copy] == -int(extruder)-1)
+                for (size_t i = 0; i < entities.size(); ++i)
+                    if (should_emit(i))
                         target_eec.emplace_back(entities[i]);
-                }
-                for (; i < entities.size(); ++ i)
-                    target_eec.emplace_back(entities[i]);
             }
         }
     }
@@ -13479,13 +13527,17 @@ void GCode::ObjectByExtruder::Island::Region::append(const Type type, const Extr
 
     // First we append the entities, there are eec->entities.size() of them:
     size_t old_size = perimeters_or_infills->size();
-    size_t new_size = old_size + (eec->can_sort() ? eec->entities.size() : 1);
+    size_t added    = eec->can_sort() ? eec->entities.size() : 1;
+    size_t new_size = old_size + added;
     perimeters_or_infills->reserve(new_size);
     if (eec->can_sort()) {
         for (auto* ee : eec->entities)
             perimeters_or_infills->emplace_back(ee);
     } else
         perimeters_or_infills->emplace_back(eec);
+
+    if (type == PERIMETERS && added > 0)
+        perimeter_group_sizes.emplace_back(added);
 
     if (copies_extruder != nullptr) {
         // Don't reallocate overrides if not needed.

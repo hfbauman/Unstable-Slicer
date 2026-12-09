@@ -607,6 +607,10 @@ private:
             struct Region {
             	// Non-owned references to LayerRegion::perimeters::entities
                 std::vector<const ExtrusionEntity*> perimeters;
+                // Sizes of each contiguous per-surface group in `perimeters`, preserving
+                // intra-surface wall sequence while allowing disconnected surfaces within
+                // the same region and island to be spatially chained.
+                std::vector<size_t>                 perimeter_group_sizes;
             	// Non-owned references to LayerRegion::fills::entities
                 std::vector<const ExtrusionEntity*> infills;
 
