@@ -20,6 +20,15 @@ It exists as a fast-moving sandbox for testing and shipping slicing improvements
 
 > **Not affiliated:** Unstable Slicer is an independent open-source project and is **not** affiliated with, endorsed by, or supported by Unlayered 3D or OrcaSlicer.
 
+## Upgrades
+
+Key upgrades and changes over upstream Unlayered Slicer and OrcaSlicer:
+
+- **OrcaSlicer v2.5.3 upstream sync:** Merged OrcaSlicer v2.5.3 improvements and fixes into the multiplanar slicing codebase.
+- **Independent Unstable Slicer branding:** Distinct shifted-slice emblem, splash/About/app icons, `unstable-slicer.exe` / `UnstableSlicer.dll` binaries, and `build/UnstableSlicer/` install layout.
+- **Unlayered Slicer settings import:** Import printers, filaments, and user presets directly from Unlayered Slicer (alongside OrcaSlicer, PrusaSlicer, Bambu Studio, and others) without modifying existing configs.
+- **Zero Unlayered telemetry or phone-home:** Removed Unlayered usage diagnostics, crash-log uploads, privacy consent prompts, and automatic `unlayered3d.com` version-check pings.
+
 ## Key Features & Differences
 
 - **Latest OrcaSlicer foundation:** Keeps OrcaSlicer's calibration suite, wall and seam controls, adaptive layer heights, tree supports, multi-material printing, and direct network printing (Klipper, PrusaLink, OctoPrint, Duet, Bambu LAN, etc.).
