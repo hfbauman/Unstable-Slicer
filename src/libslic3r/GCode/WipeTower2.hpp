@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <limits>
 #include <math.h>
+#include <optional>
 #include <string>
 #include <sstream>
 #include <utility>
@@ -68,7 +69,8 @@ public:
 	          const PrintRegionConfig& default_region_config,
 			  int plate_idx, Vec3d plate_origin,
 			  const std::vector<std::vector<float>>& wiping_matrix,
-			  size_t initial_tool);
+			  size_t initial_tool,
+			  std::optional<Vec2f> pos_override = std::nullopt);
 
 
 	// Set the extruder properties.

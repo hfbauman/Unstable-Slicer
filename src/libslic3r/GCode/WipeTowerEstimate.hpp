@@ -70,4 +70,34 @@ bool prime_tower_is_printed(const ConfigBase &config, PrintSequence print_sequen
 std::optional<Point> nearest_clear_wipe_tower_anchor(const BoundingBox &anchor_bounds, const Polygon &footprint,
                                                      const Polygons &obstacles, const Point &target);
 
+// Rotated, brim-included tower-local footprint polygon (scaled) for an estimated WipeTowerFootprint.
+Polygon build_estimated_wipe_tower_local_footprint(const ConfigBase &config, WipeTowerType tower_type,
+                                                   const WipeTowerFootprint &footprint, double rotation_deg);
+
+struct PerInstanceWipeTowerInput
+{
+    Polygon instance_hull;         // bed-frame scaled convex hull of this instance
+    double  object_height = 0.;    // object height in mm
+    bool    needs_tower   = false; // true if this instance needs a prime tower
+    Polygon tower_local_footprint; // rotated, brim-included tower footprint relative to anchor (scaled)
+};
+
+struct PerInstanceWipeTowerPlacement
+{
+    bool  has_tower = false;
+    Vec2d position  = Vec2d::Zero(); // bed-frame mm anchor (analogous to wipe_tower_x/y)
+    bool  clear     = false;         // true if placed without colliding with any obstacle
+};
+
+// Deterministically auto-places one prime tower per instance that has needs_tower == true.
+// Each tower is placed near its parent instance (separated by self_gap) while respecting
+// seq_clearance from every other instance and already-placed tower, staying inside printable_bbox
+// and outside exclusion_areas.
+std::vector<PerInstanceWipeTowerPlacement> place_per_instance_wipe_towers(
+    const std::vector<PerInstanceWipeTowerInput> &instances,
+    const BoundingBox                            &printable_bbox,
+    const Polygons                               &exclusion_areas,
+    coord_t                                       self_gap,
+    coord_t                                       seq_clearance);
+
 } // namespace Slic3r
