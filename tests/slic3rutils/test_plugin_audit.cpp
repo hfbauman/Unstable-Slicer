@@ -113,14 +113,14 @@ TEST_CASE("Plugin audit denies host-managed filenames anywhere", "[audit]")
 
     SECTION("matching is case-insensitive on every platform")
     {
-        CHECK(mgr.is_denied_filename(fs::path("unlayered slicer.conf")));
-        CHECK(mgr.is_denied_filename(fs::path("UNLAYERED SLICER.CONF")));
+        CHECK(mgr.is_denied_filename(fs::path("unstable slicer.conf")));
+        CHECK(mgr.is_denied_filename(fs::path("UNSTABLE SLICER.CONF")));
         CHECK(mgr.is_denied_filename(fs::path("ORCA_REFRESH_TOKEN.SEC")));
     }
 
     SECTION("an unrelated name that merely shares a stem is not denied")
     {
-        // The prefix is the full registered name ("Unlayered Slicer.conf"), not the stem "Unlayered Slicer",
+        // The prefix is the full registered name ("Unstable Slicer.conf"), not the stem "Unstable Slicer",
         // so a sibling file with a different extension/suffix stays allowed.
         CHECK_FALSE(mgr.is_denied_filename(fs::path(data_dir()) / (SLIC3R_APP_KEY "_other.txt")));
         CHECK_FALSE(mgr.is_denied_filename(fs::path(data_dir()) / (SLIC3R_APP_KEY ".json")));
