@@ -117,7 +117,7 @@ namespace instance_check_internal
 			return true;
 
 		// Check if the candidate window has the same instance hash. If the
-		// properties are missing, it is not an Unlayered Slicer main window.
+		// properties are missing, it is not an Unstable Slicer main window.
 		HANDLE handle_minor = GetProp(hwnd, L"Instance_Hash_Minor");
 		HANDLE handle_major = GetProp(hwnd, L"Instance_Hash_Major");
 		if (handle_minor == nullptr || handle_major == nullptr)
@@ -576,7 +576,7 @@ namespace MessageHandlerDBusInternal
 	    dbus_connection_send(connection, reply, NULL);
 	    dbus_message_unref(reply);
 	}
-	//method AnotherInstance receives message from another Unlayered Slicer instance 
+	//method AnotherInstance receives message from another Unstable Slicer instance 
 	static void handle_method_another_instance(DBusConnection *connection, DBusMessage *request)
 	{
 	    DBusError     err;
@@ -651,7 +651,7 @@ void OtherInstanceMessageHandler::listen()
 	    return;
 	}
 	if (DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER != name_req_val) {
-		BOOST_LOG_TRIVIAL(error) << "Not primary owner of DBus name - probably another Unlayered Slicer instance is running.";
+		BOOST_LOG_TRIVIAL(error) << "Not primary owner of DBus name - probably another Unstable Slicer instance is running.";
 	    BOOST_LOG_TRIVIAL(error) << "Dbus Messages listening terminating.";
 	    dbus_connection_unref(conn);
 	    return;

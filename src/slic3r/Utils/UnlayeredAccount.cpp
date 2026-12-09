@@ -24,12 +24,12 @@ namespace Slic3r {
 
 namespace {
 
-std::string user_agent() { return std::string("UnlayeredSlicer/") + UNLAYERED_VERSION; }
+std::string user_agent() { return std::string("UnstableSlicer/") + UNLAYERED_VERSION; }
 
 // Shown on the site next to the token, so a person can tell their machines apart.
 std::string device_label()
 {
-    return (boost::format("Unlayered Slicer %1% on %2%") % UNLAYERED_VERSION % wxGetHostName().ToUTF8().data()).str();
+    return (boost::format("Unstable Slicer %1% on %2%") % UNLAYERED_VERSION % wxGetHostName().ToUTF8().data()).str();
 }
 
 std::string trim_slash(std::string url)

@@ -652,7 +652,7 @@ int slice_all_printers(const std::string &vendor, const std::string &outdir)
 
 int main(int argc, char* argv[])
 {
-    po::options_description desc("Unlayered Slicer Profile Validator\nUsage");
+    po::options_description desc("Unstable Slicer Profile Validator\nUsage");
     // clang-format off
     desc.add_options()("help,h", "help")
 #ifdef __APPLE__

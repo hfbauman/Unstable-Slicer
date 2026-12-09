@@ -624,7 +624,7 @@ TEST_CASE("A printer or filament Unlayered does not ship is skipped, never an er
     REQUIRE(h2s != nullptr);
     CHECK(h2s->why == Skipped::Why::NotShipped);
     CHECK(h2s->kind == Kind::Printer);
-    CHECK(h2s->reason == "not available in Unlayered Slicer yet");
+    CHECK(h2s->reason == "not available in Unstable Slicer yet");
     REQUIRE(find_skipped(p, "Bambu Lab A1 0.2 nozzle") != nullptr);
     REQUIRE(find_skipped(p, "Some Unknown Filament") != nullptr);
     CHECK(find_skipped(p, "Some Unknown Filament")->kind == Kind::Filament);
@@ -889,4 +889,19 @@ TEST_CASE("Another slicer's recent projects are read from its app config, most r
     write_file(t.path / "Creality.conf", R"({"recent_projects":{"001":"D:/cube.3mf"}})");
     CHECK(recent_projects(location_at(App::CrealityPrint, t.path)) == std::vector<std::string>{"D:/cube.3mf"});
     CHECK(recent_projects(location_at(App::OrcaSlicer, t.path)).empty()); // no OrcaSlicer.conf there
+}
+
+TEST_CASE("An Unlayered Slicer data directory scans like OrcaSlicer's", "[OtherSlicerImport]")
+{
+    TempTree t;
+    make_orca(t.path);
+    write_file(t.path / "Unlayered Slicer.conf", R"({"recent_projects":{"001":"D:/part.3mf"}})");
+    const AppLocation loc = location_at(App::UnlayeredSlicer, t.path);
+    const Scan        s   = scan(loc);
+    std::set<std::string> names;
+    for (const SourcePreset &p : s.presets)
+        names.insert(p.name);
+    CHECK(names == std::set<std::string>{"My PLA", "My Printer", "Orphan"});
+    CHECK(recent_projects(loc) == std::vector<std::string>{"D:/part.3mf"});
+    CHECK_FALSE(prusa_format(App::UnlayeredSlicer));
 }
