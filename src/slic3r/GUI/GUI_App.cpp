@@ -7228,8 +7228,10 @@ void GUI_App::check_new_version_sf(int by_user)
         BOOST_LOG_TRIVIAL(info) << "updater: version check URL is not configured; skipping check";
         return;
     }
-    url += (url.find('?') == std::string::npos ? "?" : "&");
-    url += std::string("platform=") + updater_platform() + "&arch=" + updater_arch();
+    if (url.find("api.github.com") == std::string::npos) {
+        url += (url.find('?') == std::string::npos ? "?" : "&");
+        url += std::string("platform=") + updater_platform() + "&arch=" + updater_arch();
+    }
 
     const Semver current_version = get_version(UNLAYERED_VERSION, version_tag_matcher());
 

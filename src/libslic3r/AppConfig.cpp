@@ -77,8 +77,8 @@ namespace Slic3r {
 // signed link to the file. See AutoUpdater for the rest. The check appends
 // "?platform=<windows|mac|linux>&arch=<x64|arm64>" so each platform hears about its own release;
 // a request without it is answered as Windows, which every earlier build was.
-// Unstable Slicer: do not phone home to Unlayered's update/reporting endpoint by default.
-static const std::string VERSION_CHECK_URL = "";
+// Unstable Slicer: check GitHub releases on hfbauman/Unstable-Slicer.
+static const std::string VERSION_CHECK_URL = "https://api.github.com/repos/hfbauman/Unstable-Slicer/releases?per_page=10";
 
 // Where the firmware and printer-config updaters look for releases: unlayered3d.com, which answers
 // the GitHub releases API paths and shape (repos/Unlayered3D/RepRapFirmware/releases and

@@ -13,7 +13,7 @@ namespace Slic3r {
 
 // Where users are sent when the update manifest does not name a download page of its own, so the
 // dialog's confirm button is never a no-op.
-constexpr const char *UNLAYERED_DOWNLOAD_PAGE_URL = "https://unlayered3d.com/slicer/";
+constexpr const char *UNLAYERED_DOWNLOAD_PAGE_URL = "https://github.com/hfbauman/Unstable-Slicer/releases";
 
 // One downloadable file advertised by the update manifest. The field names mirror the GitHub
 // releases API because the manifest is deliberately shaped like one - see AppConfig's
