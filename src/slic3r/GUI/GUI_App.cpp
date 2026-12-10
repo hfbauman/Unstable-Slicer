@@ -507,7 +507,7 @@ public:
         m_bg_color = StateColor::darkModeColorFor(wxColour("#FFFFFF"));
         m_fg_color = StateColor::darkModeColorFor(wxColour("#6B6A6A"));
         m_progress_bg_color = StateColor::darkModeColorFor(wxColour("#DFDFDF"));
-        m_progress_fg_color = StateColor::darkModeColorFor(wxColour("#009688"));
+        m_progress_fg_color = StateColor::darkModeColorFor(wxColour("#FF6200"));
         m_progress_h = FromDIP(6);
         bool dark_mode = m_fg_color != wxColour("#6B6A6A");
         wxSize sz  = m_window->GetClientSize();
@@ -921,7 +921,7 @@ static bool generic_exception_handle()
         // and terminate the app so it is at least certain to happen now.
         BOOST_LOG_TRIVIAL(error) << boost::format("std::bad_alloc exception: %1%") % ex.what();
         flush_logs();
-        wxString errmsg = wxString::Format(_L("Unlayered Slicer will terminate because of running out of memory. "
+        wxString errmsg = wxString::Format(_L("Unstable Slicer will terminate because of running out of memory. "
                                               "It may be a bug. It will be appreciated if you report the issue to our team."));
         wxMessageBox(errmsg + "\n\n" + wxString(ex.what()), _L("Fatal error"), wxOK | wxICON_ERROR);
 
@@ -930,7 +930,7 @@ static bool generic_exception_handle()
      } catch (const boost::io::bad_format_string& ex) {
      	BOOST_LOG_TRIVIAL(error) << boost::format("Uncaught exception: %1%") % ex.what();
         	flush_logs();
-        wxString errmsg = _L("Unlayered Slicer will terminate because of a localization error. "
+        wxString errmsg = _L("Unstable Slicer will terminate because of a localization error. "
                              "It will be appreciated if you report the specific scenario this issue happened.");
         wxMessageBox(errmsg + "\n\n" + wxString(ex.what()), _L("Critical error"), wxOK | wxICON_ERROR);
         std::terminate();
@@ -941,7 +941,7 @@ static bool generic_exception_handle()
             UsageTelemetry::note_exception(info.type, info.what);
             BOOST_LOG_TRIVIAL(error) << boost::format("Uncaught exception (%1%): %2%") % info.type % ex.what();
             flush_logs();
-            wxLogError(format_wxstr(_L("Unlayered Slicer got an unhandled exception: %1%"), ex.what()));
+            wxLogError(format_wxstr(_L("Unstable Slicer got an unhandled exception: %1%"), ex.what()));
         });
     }
     return false;
@@ -982,7 +982,7 @@ std::vector<std::string> GUI_App::split_str(std::string src, std::string separat
 // same download Preferences > Online uses. Returns true at most once per installer opt-in.
 static bool take_installer_network_plugin_request(AppConfig* app_config)
 {
-    static const wchar_t* key   = L"Software\\Unlayered 3D\\Unlayered Slicer";
+    static const wchar_t* key   = L"Software\\Unlayered 3D\\Unstable Slicer";
     static const wchar_t* value = L"InstallBambuNetworkPlugin";
     DWORD data = 0;
     DWORD size = sizeof(data);
@@ -1142,42 +1142,8 @@ void usage_maybe_ask_print_rating(GUI_App &app)
 
 void start_usage_diagnostics(GUI_App &app)
 {
-    UsageTelemetry::start(*app.app_config, s_usage_first_run);
-
-    // Runs even while switched off (each tick is then a no-op), so switching it on in Preferences
-    // needs no restart. app_start on the first tick (30 s in, so the network plug-in has had its
-    // chance to load), then a batch every 5 minutes.
-    const int timer_id = wxWindow::NewControlId();
-    s_usage_timer      = std::make_unique<wxTimer>(&app, timer_id);
-    app.Bind(wxEVT_TIMER, [](wxTimerEvent &) {
-        static int ticks = 0;
-        ++ticks;
-        // Nothing to do mid-shutdown; stop_usage_diagnostics() sends what is left. Nothing goes out
-        // while the setup wizard is open either: its last page asks about diagnostics, and an answer
-        // of "don't send" must mean nothing was ever sent (WebGuideDialog applies it on Finish).
-        if (!UsageTelemetry::enabled() || wxGetApp().is_closing() || wxGetApp().is_running_wizard())
-            return;
-        usage_maybe_ask_print_rating(wxGetApp());
-        if (!s_usage_app_start_sent) {
-            record_usage_app_start();
-            UsageTelemetry::flush();
-        } else if (ticks % 10 == 0)
-            UsageTelemetry::flush();
-    }, timer_id);
-    s_usage_timer->Start(30 * 1000);
-
-    // The hang watchdog's pulse: it stops when the main thread's event loop does. Also beats in
-    // modal loops (wxTimer runs in the common run-loop modes on macOS), so an open dialog is not a hang.
-    const int heartbeat_id = wxWindow::NewControlId();
-    s_usage_heartbeat      = std::make_unique<wxTimer>(&app, heartbeat_id);
-    app.Bind(wxEVT_TIMER, [](wxTimerEvent &) { UsageTelemetry::heartbeat(); }, heartbeat_id);
-    s_usage_heartbeat->Start(5 * 1000);
-    UsageTelemetry::heartbeat();
-
-    // Nothing is collected until the person has made a privacy choice: the setup wizard's privacy
-    // page, or for an installation that never saw it (an update from 0.1.5 or earlier, a setup
-    // closed early) the privacy dialog ask_privacy_choice_once() opens after start-up.
-    // UsageTelemetry::start() has already applied whatever choice exists.
+    // Unstable Slicer: diagnostic/usage reporting to Unlayered is disabled.
+    (void)app;
 }
 
 // The privacy question for an installation without a valid choice: updated from 0.1.5 or earlier
@@ -1188,25 +1154,9 @@ void start_usage_diagnostics(GUI_App &app)
 // has switched diagnostics off (UNLAYERED_NO_TELEMETRY): there is nothing to choose.
 void ask_privacy_choice_once(GUI_App &app, bool wizard_showed)
 {
-    if (wizard_showed || !app.app_config || PrivacyConsent::organization_opt_out())
-        return;
-    const PrivacyConsent::Status status = PrivacyConsent::status(PrivacyConsent::load(*app.app_config), PrivacyConsent::legal_approvals());
-    if (status == PrivacyConsent::Status::Granted || status == PrivacyConsent::Status::Declined)
-        return;
-    int dismissed = 0;
-    try {
-        dismissed = std::stoi(app.app_config->get("privacy_prompt_dismissed"));
-    } catch (...) {}
-    if (dismissed >= 3)
-        return;
-    app.CallAfter([&app, dismissed]() {
-        if (!app.mainframe || app.is_closing())
-            return;
-        if (!run_privacy_setup(app.mainframe, "update_prompt")) {
-            app.app_config->set("privacy_prompt_dismissed", std::to_string(dismissed + 1));
-            app.app_config->save();
-        }
-    });
+    // Unstable Slicer: no Unlayered usage-diagnostics consent prompt.
+    (void)app;
+    (void)wizard_showed;
 }
 
 // Unlayered 2026-10-22: after a crash usage diagnostics did not cover, the next launch asks
@@ -1271,16 +1221,8 @@ protected:
 
 void ask_crash_report_once(GUI_App &app)
 {
-    std::vector<nlohmann::json> crashes = UsageTelemetry::unreported_crashes();
-    if (crashes.empty())
-        return;
-    run_when_no_dialog(app, [&app, crashes]() {
-        CrashReportDialog dlg(app.mainframe, crashes);
-        const bool        send = dlg.ShowModal() == wxID_YES; // closing the window counts as no
-        UsageTelemetry::answer_unreported_crashes(send);
-        BOOST_LOG_TRIVIAL(info) << "crash report: " << crashes.size() << " unreported crash(es), the person said "
-                                << (send ? "send" : "don't send");
-    });
+    // Unstable Slicer: no crash reporting to Unlayered.
+    (void)app;
 }
 
 void stop_usage_diagnostics()
@@ -1698,7 +1640,7 @@ void GUI_App::shutdown()
     // -[NSApplication terminate:] calls exit() directly, so wxEntryCleanup -- and with it the
     // wxApp destructor -- is skipped. The dylib therefore stayed loaded until exit() ran the
     // dynamic loader's static destructors, one of which throws; an exception escaping
-    // __cxa_finalize_ranges is fatal, and the user saw "Unlayered Slicer quit unexpectedly"
+    // __cxa_finalize_ranges is fatal, and the user saw "Unstable Slicer quit unexpectedly"
     // on every Cmd-Q:
     //
     //   _handleAEQuit -> -[NSApplication terminate:] -> exit -> __cxa_finalize_ranges
@@ -3135,7 +3077,7 @@ void GUI_App::init_webview_runtime()
     }
 
     BOOST_LOG_TRIVIAL(warning) << "WebView2 runtime not found; prompting user to install.";
-    int nRet = wxMessageBox(_L("Unlayered Slicer requires the Microsoft WebView2 Runtime to operate certain features.\nClick Yes to install it now."),
+    int nRet = wxMessageBox(_L("Unstable Slicer requires the Microsoft WebView2 Runtime to operate certain features.\nClick Yes to install it now."),
                             _L("WebView2 Runtime"), wxYES_NO);
     if (nRet != wxYES) {
         BOOST_LOG_TRIVIAL(warning) << "User declined WebView2 runtime installation.";
@@ -3157,7 +3099,7 @@ void GUI_App::init_webview_runtime()
         BOOST_LOG_TRIVIAL(error) << "WebView2 runtime installation failed or still not detected.";
         wxMessageBox(format_wxstr(_L("The Microsoft WebView2 Runtime could not be installed.\n"
                                      "Some features, including the setup wizard, may appear blank until it is installed.\n"
-                                     "Please install it manually from %1% and restart Unlayered Slicer."),
+                                     "Please install it manually from %1% and restart Unstable Slicer."),
                                   "https://developer.microsoft.com/microsoft-edge/webview2/"),
                      _L("WebView2 Runtime"), wxOK | wxICON_WARNING);
     }
@@ -3237,7 +3179,7 @@ void GUI_App::init_app_config()
     set_log_path_and_level(log_filename, 3);
 #endif
 
-    BOOST_LOG_TRIVIAL(info) << boost::format("gui mode, Current Unlayered Slicer Version %1% build %2%") % UNLAYERED_VERSION % build_commit_label;
+    BOOST_LOG_TRIVIAL(info) << boost::format("gui mode, Current Unstable Slicer Version %1% build %2%") % UNLAYERED_VERSION % build_commit_label;
 
     //BBS: remove GCodeViewer as seperate APP logic
 	if (!app_config)
@@ -3641,11 +3583,11 @@ void GUI_App::init_plugin_gui_wiring()
 namespace {
 #ifdef _WIN32
 // WebView2 keeps its browser state in a user-data folder; wxWidgets gives every process the same
-// one (wxStandardPaths::GetUserLocalDataDir(), i.e. %LOCALAPPDATA%\Unlayered Slicer, with WebView2's
+// one (wxStandardPaths::GetUserLocalDataDir(), i.e. %LOCALAPPDATA%\Unstable Slicer, with WebView2's
 // own EBWebView inside it). A second window sharing that folder with the first came up with dead
 // web panels. The first window keeps the default folder, so its sign-ins and storage stay where
 // they always were. Every later window takes the first free slot k and points WebView2 at
-// %LOCALAPPDATA%\Unlayered Slicer\EBWebView-instances\<k> through WEBVIEW2_USER_DATA_FOLDER, which
+// %LOCALAPPDATA%\Unstable Slicer\EBWebView-instances\<k> through WEBVIEW2_USER_DATA_FOLDER, which
 // CreateCoreWebView2EnvironmentWithOptions reads in place of the folder wxWidgets passes. A slot
 // keeps its folder (and its sign-ins) for the next window that gets the same slot.
 //
@@ -3683,7 +3625,7 @@ void clear_webview2_cache_after_update(const boost::filesystem::path& user_data_
 // init_webview_runtime() runs, comes after MainFrame).
 void choose_webview2_user_data_folder()
 {
-    static const wchar_t* PRIMARY = L"Local\\UnlayeredSlicer.WebView2.Primary";
+    static const wchar_t* PRIMARY = L"Local\\UnstableSlicer.WebView2.Primary";
     constexpr int         MAX_SLOTS = 32;
     const wxString        instances = wxStandardPaths::Get().GetUserLocalDataDir() + wxS("\\EBWebView-instances\\");
 
@@ -3715,7 +3657,7 @@ void choose_webview2_user_data_folder()
     }
 
     for (int slot = 1; slot <= MAX_SLOTS; ++slot) {
-        const std::wstring name   = L"Local\\UnlayeredSlicer.WebView2.Slot." + std::to_wstring(slot);
+        const std::wstring name   = L"Local\\UnstableSlicer.WebView2.Slot." + std::to_wstring(slot);
         HANDLE             handle = ::CreateMutexW(nullptr, FALSE, name.c_str());
         if (handle == nullptr)
             continue; // ACCESS_DENIED: held by a window with other rights
@@ -3761,7 +3703,7 @@ public:
             hash ^= c;
             hash *= 1099511628211ull;
         }
-        const std::wstring name = L"Local\\UnlayeredSlicer.ProfileSync." + std::to_wstring(hash);
+        const std::wstring name = L"Local\\UnstableSlicer.ProfileSync." + std::to_wstring(hash);
         m_handle                = ::CreateMutexW(nullptr, FALSE, name.c_str());
         if (m_handle == nullptr) {
             BOOST_LOG_TRIVIAL(warning) << "profile lock: CreateMutex failed (" << ::GetLastError() << "); " << what << " without it";
@@ -4144,7 +4086,7 @@ bool GUI_App::on_init_inner()
                /* wxString tips = wxString::Format(_L("Click to download new version in default browser: %s"), version_info.version_str);
                 DownloadDialog dialog(this->mainframe,
                     tips,
-                    _L("New version of Unlayered Slicer"),
+                    _L("New version of Unstable Slicer"),
                     false,
                     wxCENTER | wxICON_INFORMATION);
 
@@ -4217,7 +4159,7 @@ bool GUI_App::on_init_inner()
                 wxString tips = wxString::Format(_L("Click to download new version in default browser: %s"), version_str);
                 DownloadDialog dialog(this->mainframe,
                     tips,
-                    _L("Unlayered Slicer needs an update"),
+                    _L("Unstable Slicer needs an update"),
                     false,
                     wxCENTER | wxICON_INFORMATION);
                 dialog.SetExtendedMessage(description_text);
@@ -4568,7 +4510,7 @@ bool GUI_App::on_init_inner()
         m_config_corrupted = false;
         show_error(nullptr,
                    _u8L(
-                       "The Unlayered Slicer configuration file may be corrupted and cannot be parsed.\nUnlayered Slicer has attempted to recreate the "
+                       "The Unstable Slicer configuration file may be corrupted and cannot be parsed.\nUnstable Slicer has attempted to recreate the "
                        "configuration file.\nPlease note, application settings will be lost, but printer profiles will not be affected."));
     }
     return true;
@@ -6847,7 +6789,7 @@ void GUI_App::on_http_error(wxCommandEvent &evt)
 
     // Version limit
     if (code == HttpErrorVersionLimited) {
-        MessageDialog msg_dlg(nullptr, _L("The version of Unlayered Slicer is too low and needs to be updated to the latest version before it can be used normally."), "", wxAPPLY | wxOK);
+        MessageDialog msg_dlg(nullptr, _L("The version of Unstable Slicer is too low and needs to be updated to the latest version before it can be used normally."), "", wxAPPLY | wxOK);
         if (msg_dlg.ShowModal() == wxOK) {
         }
     }
@@ -7247,7 +7189,7 @@ namespace
 
 // Identifies the build to the update host, so its access log can be filtered. Matches the token
 // used by FirmwareBundle and AppUpdater.
-std::string updater_user_agent() { return std::string("UnlayeredSlicer/") + UNLAYERED_VERSION; }
+std::string updater_user_agent() { return std::string("UnstableSlicer/") + UNLAYERED_VERSION; }
 
 // The version grammar accepted in a manifest tag_name. Matched in full, not searched: the tag has
 // to be a version and nothing else, so "release-0.0.4-final" is rejected rather than silently read
@@ -7282,8 +7224,14 @@ void GUI_App::check_new_version_sf(int by_user)
     // be told about a Windows build. Builds up to 0.1.2 send nothing and are all Windows, which is
     // what the site assumes for them. Nothing else identifies the machine.
     std::string url = app_config->version_check_url();
-    url += (url.find('?') == std::string::npos ? "?" : "&");
-    url += std::string("platform=") + updater_platform() + "&arch=" + updater_arch();
+    if (url.empty()) {
+        BOOST_LOG_TRIVIAL(info) << "updater: version check URL is not configured; skipping check";
+        return;
+    }
+    if (url.find("api.github.com") == std::string::npos) {
+        url += (url.find('?') == std::string::npos ? "?" : "&");
+        url += std::string("platform=") + updater_platform() + "&arch=" + updater_arch();
+    }
 
     const Semver current_version = get_version(UNLAYERED_VERSION, version_tag_matcher());
 
@@ -7297,39 +7245,14 @@ void GUI_App::check_new_version_sf(int by_user)
         return;
     }
 
-    // Two one-time reports, so the site can count them whatever the privacy choice: that an update
-    // just installed (?updated=<the version it came from>) and the privacy choice just made
-    // (?choice=private|shared). No identifier goes with them; the site only adds one to a per-day
-    // counter. Each is cleared once the site has answered, so an offline launch reports it next time.
-    // UNLAYERED_NO_TELEMETRY: an organization that switched diagnostics off is told nothing is shared,
-    // so these are dropped, not kept for later.
-    if (PrivacyConsent::organization_opt_out()) {
-        app_config->set(AutoUpdater::UPDATED_REPORT_KEY, "");
-        app_config->set(PrivacyConsent::CHOICE_REPORT_KEY, "");
-    }
+    // Unstable Slicer: never report ?updated=, ?choice=, X-Unlayered-Install, or X-Unlayered-Edition.
+    app_config->set(AutoUpdater::UPDATED_REPORT_KEY, "");
+    app_config->set(PrivacyConsent::CHOICE_REPORT_KEY, "");
     std::string reported_updated, reported_choice;
-    if (std::string from = app_config->get(AutoUpdater::UPDATED_REPORT_KEY);
-        std::regex_match(from, version_tag_matcher()))
-        reported_updated = std::move(from);
-    if (std::string choice = app_config->get(PrivacyConsent::CHOICE_REPORT_KEY); choice == "private" || choice == "shared")
-        reported_choice = std::move(choice);
-    if (!reported_updated.empty())
-        url += "&updated=" + reported_updated;
-    if (!reported_choice.empty())
-        url += "&choice=" + reported_choice;
 
     BOOST_LOG_TRIVIAL(info) << "updater: checking " << url;
 
     auto http = Http::get(url);
-    // The diagnostics install id, so the site can count different installs rather than launches.
-    // Only while diagnostics are on: switching them off (or UNLAYERED_NO_TELEMETRY) drops it. The
-    // site keeps no ids, only a per-day hash sketch that counts how many (USAGE_DIAGNOSTICS.md).
-    if (const std::string install = UsageTelemetry::install_id(); !install.empty())
-        http.header("X-Unlayered-Install", install);
-    // Unlayered's own copies (dev edition, build trees, UNLAYERED_INTERNAL) are counted apart from
-    // customers', on the same rule as the diagnostics channel.
-    if (UsageTelemetry::is_internal_copy())
-        http.header("X-Unlayered-Edition", "dev");
     // Verified TLS: since the manifest can now start an unattended install, it must come from the
     // real site. (Its sha256 is the only check on the installer, so a forged manifest would be a
     // forged installer.)
@@ -7639,7 +7562,7 @@ bool GUI_App::process_network_msg(std::string dev_id, std::string msg)
         else if (msg == "update_studio") {
             BOOST_LOG_TRIVIAL(info) << "process_network_msg, update_studio";
             if (!m_show_error_msgdlg) {
-                MessageDialog msg_dlg(nullptr, _L("Please try updating Unlayered Slicer and then try again."), "", wxAPPLY | wxOK);
+                MessageDialog msg_dlg(nullptr, _L("Please try updating Unstable Slicer and then try again."), "", wxAPPLY | wxOK);
                 m_show_error_msgdlg = true;
                 msg_dlg.ShowModal();
                 m_show_error_msgdlg = false;
@@ -7649,7 +7572,7 @@ bool GUI_App::process_network_msg(std::string dev_id, std::string msg)
         else if (msg == "update_fixed_studio") {
             BOOST_LOG_TRIVIAL(info) << "process_network_msg, update_fixed_studio";
             if (!m_show_error_msgdlg) {
-                MessageDialog msg_dlg(nullptr, _L("Please try updating Unlayered Slicer and then try again."), "", wxAPPLY | wxOK);
+                MessageDialog msg_dlg(nullptr, _L("Please try updating Unstable Slicer and then try again."), "", wxAPPLY | wxOK);
                 m_show_error_msgdlg = true;
                 msg_dlg.ShowModal();
                 m_show_error_msgdlg = false;
@@ -7659,7 +7582,7 @@ bool GUI_App::process_network_msg(std::string dev_id, std::string msg)
         else if (msg == "cert_expired") {
             BOOST_LOG_TRIVIAL(info) << "process_network_msg, cert_expired";
             if (!m_show_error_msgdlg) {
-                MessageDialog msg_dlg(nullptr, _L("The certificate has expired. Please check the time settings or update Unlayered Slicer and try again."), "", wxAPPLY | wxOK);
+                MessageDialog msg_dlg(nullptr, _L("The certificate has expired. Please check the time settings or update Unstable Slicer and try again."), "", wxAPPLY | wxOK);
                 m_show_error_msgdlg = true;
                 msg_dlg.ShowModal();
                 m_show_error_msgdlg = false;
@@ -7679,7 +7602,7 @@ bool GUI_App::process_network_msg(std::string dev_id, std::string msg)
         else if (msg == "update_firmware_studio") {
             BOOST_LOG_TRIVIAL(info) << "process_network_msg, firmware internal error";
             if (!m_show_error_msgdlg) {
-                MessageDialog msg_dlg(nullptr, _L("Internal error. Please try upgrading the firmware and Unlayered Slicer version. If the issue persists, contact support."), "", wxAPPLY | wxOK);
+                MessageDialog msg_dlg(nullptr, _L("Internal error. Please try upgrading the firmware and Unstable Slicer version. If the issue persists, contact support."), "", wxAPPLY | wxOK);
                 m_show_error_msgdlg = true;
                 msg_dlg.ShowModal();
                 m_show_error_msgdlg = false;
@@ -7694,12 +7617,12 @@ bool GUI_App::process_network_msg(std::string dev_id, std::string msg)
                 m_unsigned_plugin_warning_shown = true;
                 MessageDialog
                     msg_dlg(nullptr,
-                            _L("To use Unlayered Slicer with Bambu Lab printers, you need to enable LAN mode and Developer mode on your printer.\n\n"
+                            _L("To use Unstable Slicer with Bambu Lab printers, you need to enable LAN mode and Developer mode on your printer.\n\n"
                                "Please go to your printer's settings and:\n"
                                "1. Turn on LAN mode\n"
                                "2. Enable Developer mode\n\n"
                                "Developer mode allows the printer to work exclusively through local network access, "
-                               "enabling full functionality with Unlayered Slicer."),
+                               "enabling full functionality with Unstable Slicer."),
                             _L("Network Plug-in Restriction"), wxAPPLY | wxOK);
                 m_show_error_msgdlg = true;
                 msg_dlg.ShowModal();
@@ -7981,7 +7904,7 @@ void GUI_App::check_legacy_user_filament_presets(bool by_user)
     }
     if (!migration.locked) {
         // The lock is also refused for a while after a miss, and when the lock file itself cannot be opened.
-        show_error(mainframe, _L("The user presets folder could not be locked, so nothing was migrated. Another Unlayered Slicer "
+        show_error(mainframe, _L("The user presets folder could not be locked, so nothing was migrated. Another Unstable Slicer "
                                  "instance may be saving presets; try again later from Help > Migrate Filament Presets."));
         return;
     }
@@ -9371,7 +9294,7 @@ bool GUI_App::load_language(wxString language, bool initial)
 	}
 
 	if (language_info != nullptr && language_info->LayoutDirection == wxLayout_RightToLeft) {
-    	BOOST_LOG_TRIVIAL(trace) << boost::format("The following language code requires right to left layout, which is not supported by Unlayered Slicer: %1%") % language_info->CanonicalName.ToUTF8().data();
+    	BOOST_LOG_TRIVIAL(trace) << boost::format("The following language code requires right to left layout, which is not supported by Unstable Slicer: %1%") % language_info->CanonicalName.ToUTF8().data();
 		language_info = nullptr;
 	}
 
@@ -9501,14 +9424,14 @@ bool GUI_App::load_language(wxString language, bool initial)
 
     if (!use_environment_locale && !wxLocale::IsAvailable(locale_language_info->Language)) {
     	// Loading the language dictionary failed.
-	    wxString message = wxString::Format(_L("Switching Unlayered Slicer to language %s failed."), requested_language_code);
+	    wxString message = wxString::Format(_L("Switching Unstable Slicer to language %s failed."), requested_language_code);
 #if !defined(_WIN32) && !defined(__APPLE__)
         // likely some linux system
         message += _L("\nYou may need to reconfigure the missing locales, likely by running the \"locale-gen\" and \"dpkg-reconfigure locales\" commands.\n");
 #endif
         if (initial)
         	message += "\n\n" + _L("Application will close.");
-        wxMessageBox(message, _L("Unlayered Slicer - Switching language failed"), wxOK | wxICON_ERROR);
+        wxMessageBox(message, _L("Unstable Slicer - Switching language failed"), wxOK | wxICON_ERROR);
         if (initial)
 			std::exit(EXIT_FAILURE);
 		else
@@ -10566,7 +10489,7 @@ void GUI_App::OSXStoreOpenFiles(const wxArrayString &fileNames)
         if (is_gcode_file(into_u8(filename)))
             ++ num_gcodes;
     if (fileNames.size() == num_gcodes) {
-        // Opening PrusaSlicer by drag & dropping a G-Code onto the Unlayered Slicer icon in Finder,
+        // Opening PrusaSlicer by drag & dropping a G-Code onto the Unstable Slicer icon in Finder,
         // just G-codes were passed. Switch to G-code viewer mode.
         m_app_mode = EAppMode::GCodeViewer;
         unlock_lockfile(get_instance_hash_string() + ".lock", data_dir() + "/cache/");
@@ -11357,7 +11280,7 @@ void GUI_App::associate_files(std::wstring extend)
 
     std::wstring prog_path = L"\"" + std::wstring(app_path) + L"\"";
     std::wstring prog_id = L" Unlayered.Slicer.1";
-    std::wstring prog_desc = L"Unlayered Slicer";
+    std::wstring prog_desc = L"Unstable Slicer";
     std::wstring prog_command = prog_path + L" \"%1\"";
     std::wstring reg_base = L"Software\\Classes";
     std::wstring reg_extension = reg_base + L"\\." + extend;
@@ -11384,7 +11307,7 @@ void GUI_App::disassociate_files(std::wstring extend)
 
     std::wstring prog_path = L"\"" + std::wstring(app_path) + L"\"";
     std::wstring prog_id = L" Unlayered.Slicer.1";
-    std::wstring prog_desc = L"Unlayered Slicer";
+    std::wstring prog_desc = L"Unstable Slicer";
     std::wstring prog_command = prog_path + L" \"%1\"";
     std::wstring reg_base = L"Software\\Classes";
     std::wstring reg_extension = reg_base + L"\\." + extend;

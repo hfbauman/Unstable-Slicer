@@ -63,9 +63,8 @@ namespace UsageTelemetry {
 
 namespace {
 
-// Undocumented override, like "version_check_url": "usage_diagnostics_url" in the app config,
-// for pointing a test copy at a local site.
-const char *DEFAULT_URL = "https://unlayered3d.com/api/slicer/telemetry";
+// Unstable Slicer: diagnostic/usage reporting to Unlayered is permanently disabled.
+const char *DEFAULT_URL = "";
 
 constexpr size_t FLUSH_AT_EVENTS      = 50;
 constexpr size_t MAX_EVENTS_PER_BATCH = 100; // the site rejects more
@@ -942,6 +941,14 @@ void finish(int id, bool keep)
 // Returns whether it was delivered (meaningful for a synchronous send only).
 bool send(const std::string &body, bool sync)
 {
+    (void)body;
+    (void)sync;
+    return false;
+}
+
+/* disabled in Unstable Slicer
+bool send_disabled(const std::string &body, bool sync)
+{
     State &s = state();
     int id;
     std::string url;
@@ -980,6 +987,7 @@ bool send(const std::string &body, bool sync)
         http.perform();
     return delivered->load();
 }
+*/
 
 // The site (POST /api/slicer/crash-log) takes a log of at most 300 KB and a body of at most 400 KB.
 constexpr size_t CRASH_LOG_MAX_SENT_BYTES  = 290 * 1024;
@@ -1000,6 +1008,19 @@ void keep_last_lines(std::string &text, size_t max)
 // one the person agreed to send in the crash report dialog goes whatever the diagnostics choice.
 // Nothing is sent without a log, or when the URL cannot be made.
 void upload_crash_log(CrashLog log, const std::string &telemetry_url, const std::string &app_version, const std::string &os,
+                      const std::string &channel, bool require_on)
+{
+    (void)log;
+    (void)telemetry_url;
+    (void)app_version;
+    (void)os;
+    (void)channel;
+    (void)require_on;
+    return;
+}
+
+/* disabled in Unstable Slicer
+void upload_crash_log_disabled(CrashLog log, const std::string &telemetry_url, const std::string &app_version, const std::string &os,
                       const std::string &channel, bool require_on)
 {
     const std::string url = crash_log_url(telemetry_url);
@@ -1069,6 +1090,7 @@ void upload_crash_log(CrashLog log, const std::string &telemetry_url, const std:
         }
     }).detach();
 }
+*/
 
 // A log file name safe to keep in the crash marker unescaped (the crash handlers write it raw).
 std::string plain_log_name(const std::string &name)
@@ -1184,191 +1206,29 @@ static void load_install_id_locked(State &s, AppConfig &config)
 
 void start(AppConfig &config, bool first_run)
 {
+    (void)config;
     State &s = state();
-    std::unique_lock<std::mutex> lock(s.mutex);
-    if (s.started)
-        return;
-    // Whatever an earlier start()/shutdown() pair left is on disk now, and is read back below.
+    std::lock_guard<std::mutex> lock(s.mutex);
+    s.started   = false;
+    s.on        = false;
+    s.program   = false;
+    s.env_off   = true;
+    s.first_run = first_run;
+    s.url.clear();
+    s.install.clear();
     s.queue.clear();
     s.counts.clear();
     s.pending.clear();
-
-    const char *env = std::getenv("UNLAYERED_NO_TELEMETRY");
-    s.env_off    = env && *env;
-    s.first_run  = first_run;
-    s.version    = UNLAYERED_VERSION;
-    s.channel    = channel_for(s.version, is_internal_copy());
-    s.os         = os_name();
-    s.started_at = std::chrono::steady_clock::now();
-    s.session    = new_uuid();
-    // This session's log (GUI_App opened it before this), kept in the crash marker (0.1.10).
-    s.log_file   = plain_log_name(get_log_file_name().filename().string());
-
-    std::string url = config.get("usage_diagnostics_url");
-    s.url = url.empty() ? DEFAULT_URL : url;
-    // Undocumented too: "usage_diagnostics_hang_s", a shorter hang threshold for testing the watchdog.
-    s.hang_after_ms = HANG_AFTER_MS;
-    try {
-        const std::string hang_s = config.get("usage_diagnostics_hang_s");
-        if (!hang_s.empty() && std::stoi(hang_s) > 0)
-            s.hang_after_ms = int64_t(std::stoi(hang_s)) * 1000;
-    } catch (...) {}
-
-    // A config from before 0.1.6 keeps an explicit "off" as a declined choice; the old default "on"
-    // is not a choice, so those installations are asked (GUI_App) and send nothing until then.
-    PrivacyConsent::migrate_legacy_setting(config);
-    PrivacyConsent::queue_earlier_choice_report(config);
-    s.on      = PrivacyConsent::diagnostics_permitted(PrivacyConsent::load(config), s.env_off, PrivacyConsent::legal_approvals());
-    s.program = s.on && PrivacyConsent::program_permitted(PrivacyConsent::load(config), s.env_off, PrivacyConsent::legal_approvals());
-    load_install_id_locked(s, config);
-
+    s.crash_offers.clear();
+    s.crash_offer_logs.clear();
     boost::system::error_code ec;
-    fs::create_directories(usage_dir(), ec);
-
-    // A marker left by a process that no longer runs is a session that never reached shutdown().
-    // A marker whose process still runs is a second copy of the app, open right now.
-    std::vector<fs::path> markers; // collected first: they are deleted below
-    std::vector<CrashLog> covered_logs; // sent once the mutex is released, below
-    const std::string     log_dir = (fs::path(data_dir()) / "log").string();
-    // "debug_..._1234.log." of this session's own log, which is never a crashed session's.
-    const std::string     own_log_stem = s.log_file.substr(0, s.log_file.find_last_of('.') + 1);
-    for (fs::directory_iterator it(usage_dir(), ec), end; !ec && it != end; it.increment(ec)) {
-        const std::string file = it->path().filename().string();
-        if (file.rfind("session-", 0) == 0 && it->path().extension() == ".json")
-            markers.push_back(it->path());
-    }
-    for (const fs::path &marker_file : markers) {
-        boost::system::error_code rm_ec;
-        json marker = json::parse(read_file(marker_file), nullptr, false);
-        // 0.1.10: an empty, cut-off or zero-filled marker (a crash or power loss mid-write) says
-        // nothing about that session. value() threw on it before the remove below, so 0.1.8 and
-        // 0.1.9 crashed on every launch until the file was deleted by hand.
-        if (!marker.is_object()) {
-            BOOST_LOG_TRIVIAL(warning) << "usage diagnostics: removed an unreadable session marker";
-            fs::remove(marker_file, rm_ec);
-            continue;
-        }
-        try {
-            long pid    = marker.value("pid", 0L);
-            if (pid != 0 && pid != current_pid() && process_alive(pid))
-                continue;
-            // The operating system ended that session (end_session_by_os): not a crash.
-            const bool os_ended  = marker.value("phase", std::string()) == "os_session_end";
-            const bool consented = marker.value("consented", false);
-            // Covered: diagnostics were shared in that session and are shared now - reported as before.
-            // Otherwise the person is asked once whether to send this one report (unreported_crashes).
-            const bool covered = s.on && consented;
-            const bool ask     = !covered && !s.env_off && PrivacyConsent::legal_approvals().crash_report_prompt;
-            if (!os_ended && (covered || ask)) {
-#ifdef _WIN32
-                // Our crash filter never ran (a fast fail, a stack overflow, heap corruption, or the
-                // person ended it while it hung): ask Windows how that process ended.
-                if (marker.value("exception", std::string()).empty() && pid > 0) {
-                    std::string exception, where;
-                    if (windows_crash_record(pid, marker.value("started", int64_t(0)), exception, where)) {
-                        marker["exception"]   = exception;
-                        marker["at"]          = where;
-                        marker["recorded_by"] = "windows";
-                    }
-                }
-#endif
-                json props = {{"version", marker.value("version", std::string())}};
-                // Where it was and what ended it (older markers have neither).
-                for (const char *key : {"phase", "exception", "at", "recorded_by", "what"})
-                    if (marker.contains(key) && marker[key].is_string() && !marker[key].get<std::string>().empty()) {
-                        std::string value = marker[key].get<std::string>();
-                        if (value.size() > 190) {
-                            // A caller chain is cut at a frame boundary, never inside "module+0x...".
-                            const size_t frame = value.rfind('>', 190);
-                            value.resize(frame != std::string::npos && frame > 0 ? frame : 190);
-                        }
-                        props[key] = std::move(value);
-                    }
-                // "alive" is refreshed by every flush, so this is the uptime to within a few minutes.
-                int64_t started = marker.value("started", int64_t(0)), alive = marker.value("alive", started);
-                if (started > 0 && alive >= started)
-                    props["uptime_s"] = (alive - started) / 1000;
-                // A random id for this one report: the crash event and its log carry the same one.
-                const std::string report_id = new_uuid();
-                props["report_id"]          = report_id;
-                json clean, no_counts;
-                if (DiagnosticsAllowlist::filter("crash", props, json(), clean, no_counts)) {
-                    // That session's log file: named in its marker (0.1.10), else found by its process id.
-                    std::string log_path = find_session_log(log_dir, plain_log_name(marker.value("log", std::string())), pid, started);
-                    if (!log_path.empty() && !own_log_stem.empty() &&
-                        fs::path(log_path).filename().string().rfind(own_log_stem, 0) == 0)
-                        log_path.clear();
-                    CrashLog log{report_id, log_path, clean};
-                    if (covered) {
-                        s.queue.push_back(make_event("crash", std::move(clean)));
-                        covered_logs.push_back(std::move(log));
-                    } else {
-                        s.crash_offers.push_back(std::move(clean));
-                        s.crash_offer_logs.push_back(std::move(log));
-                    }
-                }
-            }
-        } catch (const std::exception &e) {
-            // A field of the wrong type: that one report is lost, never the launch.
-            BOOST_LOG_TRIVIAL(warning) << "usage diagnostics: skipped a malformed session marker: " << e.what();
-        }
-        fs::remove(marker_file, rm_ec);
-    }
-    s.started_ms = now_ms();
-    s.phase      = "startup";
-    write_marker_locked(s);
-    // Recorded locally for everyone the organisation has not opted out: the marker says whether
-    // diagnostics were shared, and a crash outside them is only ever sent if the person says so.
-    if (!s.env_off)
-        install_crash_handlers();
-    // Keep the newest few; older ones say nothing the newest does not.
-    if (s.crash_offers.size() > 3)
-        s.crash_offers.erase(s.crash_offers.begin(), s.crash_offers.end() - 3);
-    if (s.crash_offer_logs.size() > 3)
-        s.crash_offer_logs.erase(s.crash_offer_logs.begin(), s.crash_offer_logs.end() - 3);
-
-    if (s.on) {
-        json saved = json::parse(read_file(pending_path()), nullptr, false);
-        if (saved.is_array())
-            for (const auto &b : saved)
-                if (b.is_string())
-                    s.pending.push_back(b.get<std::string>());
-    } else
-        fs::remove(pending_path(), ec);
-
-    s.started = true;
-    s.hung    = false;
-    s.last_beat_ms = 0; // no hang until the app has started beating (heartbeat())
-    if (!s.watchdog_running) {
-        s.watchdog_running = true;
-        std::thread(watchdog_loop).detach();
-    }
-    BOOST_LOG_TRIVIAL(info) << "usage diagnostics: " << (s.on ? "on" : (s.env_off ? "off (UNLAYERED_NO_TELEMETRY)" : "off"))
-                            << ", channel " << s.channel;
-
-    // Crashes diagnostics cover send the end of their log too, in the background (0.1.10).
-    const std::string telemetry_url = s.url, version = s.version, os = s.os, channel = s.channel;
-    lock.unlock();
-    for (CrashLog &log : covered_logs)
-        upload_crash_log(std::move(log), telemetry_url, version, os, channel, true);
+    fs::remove(pending_path(), ec);
+    BOOST_LOG_TRIVIAL(info) << "usage diagnostics: disabled (Unstable Slicer)";
 }
 
-void heartbeat()
-{
-    State &s = state();
-    remember_beat_thread();
-    s.last_beat_ms = steady_ms();
-    if (s.hung.load()) {
-        std::lock_guard<std::mutex> lock(s.mutex);
-        if (s.started && s.hung.load()) {
-            BOOST_LOG_TRIVIAL(info) << "usage diagnostics: the main thread is responding again";
-            s.hung = false;
-            write_marker_locked(s);
-        }
-    }
-}
+void heartbeat() {}
 
-bool enabled() { return state().on; }
+bool enabled() { return false; }
 
 void set_phase(const char *phase)
 {
@@ -1414,7 +1274,7 @@ std::string code_location(const void *address)
 #endif
 }
 
-bool disabled_by_environment() { return state().env_off; }
+bool disabled_by_environment() { return true; }
 
 std::vector<json> unreported_crashes()
 {
@@ -1425,60 +1285,16 @@ std::vector<json> unreported_crashes()
 
 void answer_unreported_crashes(bool send_them)
 {
+    (void)send_them;
     State &s = state();
-    std::vector<json>     crashes;
-    std::vector<CrashLog> logs;
-    std::string           url, body, version, os, channel;
-    {
-        std::lock_guard<std::mutex> lock(s.mutex);
-        crashes.swap(s.crash_offers);
-        logs.swap(s.crash_offer_logs);
-        // Declined (or closed): the logs are forgotten with the reports, never read.
-        if (!send_them || crashes.empty())
-            return;
-        std::vector<json> events;
-        for (json &props : crashes)
-            events.push_back(make_event("crash", std::move(props)));
-        // Its own batch, with ids made for it alone: never this installation's id, so the report
-        // cannot be tied to anything else from this computer.
-        json batch = {{"v", 1},
-                      {"install", new_uuid()},
-                      {"session", new_uuid()},
-                      {"app", {{"version", s.version}, {"channel", s.channel}, {"os", s.os}}},
-                      {"program", false},
-                      {"events", std::move(events)}};
-        body    = batch.dump();
-        url     = s.url;
-        version = s.version;
-        os      = s.os;
-        channel = s.channel;
-    }
-    // One attempt, in the background; not kept for a retry (the person agreed to this send only).
-    auto http = Http::post(url);
-    http.header("Content-Type", "application/json")
-        .set_post_body(body)
-        .timeout_connect(10)
-        .timeout_max(30)
-        .tls_verify(true)
-        .on_complete([](std::string, unsigned) { BOOST_LOG_TRIVIAL(info) << "crash report: sent at the person's request"; })
-        .on_error([](std::string, std::string error, unsigned status) {
-            BOOST_LOG_TRIVIAL(info) << "crash report: not delivered, status " << status << ", " << error;
-        })
-        .perform();
-    // The end of each crashed session's log, scrubbed on this computer (0.1.10). The person agreed
-    // to this send, so it does not depend on the diagnostics choice.
-    for (CrashLog &log : logs)
-        upload_crash_log(std::move(log), url, version, os, channel, false);
+    std::lock_guard<std::mutex> lock(s.mutex);
+    s.crash_offers.clear();
+    s.crash_offer_logs.clear();
 }
 
 bool is_first_run() { return state().first_run; }
 
-std::string install_id()
-{
-    State &s = state();
-    std::lock_guard<std::mutex> lock(s.mutex);
-    return s.started && s.on ? s.install : std::string();
-}
+std::string install_id() { return {}; }
 
 bool is_internal_copy()
 {
@@ -1495,49 +1311,15 @@ std::string channel_for(const std::string &version, bool internal)
 
 void refresh(AppConfig &config)
 {
+    (void)config;
     State &s = state();
-    const bool on = PrivacyConsent::diagnostics_permitted(PrivacyConsent::load(config), PrivacyConsent::organization_opt_out(),
-                                                          PrivacyConsent::legal_approvals());
-    const bool program = on && PrivacyConsent::program_permitted(PrivacyConsent::load(config), PrivacyConsent::organization_opt_out(),
-                                                                 PrivacyConsent::legal_approvals());
-    bool install_handlers = false, remove_handlers = false;
-    {
-        std::lock_guard<std::mutex> lock(s.mutex);
-        const bool was = s.on.load();
-        s.on           = on && !s.env_off;
-        remove_handlers = was && !s.on && s.started;
-        if (s.on && s.program != program) {
-            // Joined or left the improvement program: what was collected under the other answer is
-            // stamped with it, so none of it may leave now (a failed send of it is not kept either).
-            s.queue.clear();
-            s.counts.clear();
-            s.pending.clear();
-            s.in_flight.clear();
-            save_pending_locked(s);
-        }
-        s.program = s.on && program;
-        if (!s.on) {
-            // Withdrawn (or never given): nothing collected so far may leave. Requests already
-            // under way cannot be recalled; finish() no longer keeps their bodies for a retry.
-            s.queue.clear();
-            s.counts.clear();
-            s.pending.clear();
-            save_pending_locked(s);
-        } else if (!was && s.started) {
-            load_install_id_locked(s, config);
-            install_handlers = true;
-            s.started_at     = std::chrono::steady_clock::now(); // session_end counts from consent
-        }
-        if (s.started)
-            write_marker_locked(s);
-    }
-    if (install_handlers)
-        install_crash_handlers();
-    else if (remove_handlers && s.env_off)
-        uninstall_crash_handlers();
-    // A withdrawal keeps the local recorder: the marker now says "not consented", so a later crash
-    // is asked about instead of sent (write_marker_locked above).
-    BOOST_LOG_TRIVIAL(info) << "usage diagnostics " << (s.on ? "permitted" : "not permitted") << " by the privacy choice";
+    std::lock_guard<std::mutex> lock(s.mutex);
+    s.on      = false;
+    s.program = false;
+    s.queue.clear();
+    s.counts.clear();
+    s.pending.clear();
+    s.in_flight.clear();
 }
 
 void record(const std::string &name, json props, json counts)

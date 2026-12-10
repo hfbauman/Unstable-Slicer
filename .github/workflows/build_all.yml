@@ -369,7 +369,7 @@ jobs:
       shell: bash
     - uses: flatpak/flatpak-github-actions/flatpak-builder@master
       with:
-        bundle: Unlayered_Slicer_Linux_flatpak_${{ env.ver }}_${{ matrix.variant.arch }}.flatpak
+        bundle: Unstable_Slicer_Linux_flatpak_${{ env.ver }}_${{ matrix.variant.arch }}.flatpak
         manifest-path: scripts/flatpak/com.unlayered3d.UnlayeredSlicer.yml
         # cache only turns on flatpak-builder --ccache; the caching itself is above.
         cache: true
@@ -427,11 +427,11 @@ jobs:
     - name: Upload artifacts Flatpak
       uses: actions/upload-artifact@v7
       with:
-        name: Unlayered_Slicer_Linux_flatpak_${{ env.ver }}_${{ matrix.variant.arch }}.flatpak
+        name: Unstable_Slicer_Linux_flatpak_${{ env.ver }}_${{ matrix.variant.arch }}.flatpak
         # Was hardcoded to /__w/Unlayered-Slicer/Unlayered-Slicer, the container workspace path derived from the
         # upstream repository name, so it matched nothing here. github.workspace resolves correctly
         # whatever the repository is called.
-        path: '${{ github.workspace }}/Unlayered_Slicer_Linux_flatpak_${{ env.ver }}_${{ matrix.variant.arch }}.flatpak'
+        path: '${{ github.workspace }}/Unstable_Slicer_Linux_flatpak_${{ env.ver }}_${{ matrix.variant.arch }}.flatpak'
     # The asset is /app (the exes link it at runtime) plus the build tree
     # slimmed to what ctest needs.
     - name: Package flatpak test asset

@@ -335,7 +335,7 @@ void DesktopIntegrationDialog::perform_desktop_integration()
         }
     }
     if(target_dir_icons.empty()) {
-        BOOST_LOG_TRIVIAL(error) << "Copying Unlayered Slicer icon to icons directory failed.";
+        BOOST_LOG_TRIVIAL(error) << "Copying Unstable Slicer icon to icons directory failed.";
     } else 
     	// save path to icon
         app_config->set("desktop_integration_icon_slicer_path", GUI::format("%1%/images/%2%UnlayeredSlicer%3%.png", target_dir_icons, icon_theme_path, version_suffix));
@@ -349,7 +349,7 @@ void DesktopIntegrationDialog::perform_desktop_integration()
             // Write slicer desktop file
             std::string desktop_file = GUI::format(
                 "[Desktop Entry]\n"
-                "Name=Unlayered Slicer%1%\n"
+                "Name=Unstable Slicer%1%\n"
                 "GenericName=3D Printing Software\n"
                 "Icon=UnlayeredSlicer%2%\n"
                 "Exec=\"%3%\" %%F\n"
@@ -359,7 +359,7 @@ void DesktopIntegrationDialog::perform_desktop_integration()
                 "Categories=Graphics;3DGraphics;Engineering;\n"
                 "Keywords=3D;Printing;Slicer;slice;3D;printer;convert;gcode;stl;obj;amf;SLA\n"
                 "StartupNotify=false\n"
-                "StartupWMClass=unlayered-slicer\n", name_suffix, version_suffix, excutable_path);
+                "StartupWMClass=unstable-slicer\n", name_suffix, version_suffix, excutable_path);
 
             std::string path = GUI::format("%1%/applications/com.unlayered3d.UnlayeredSlicer%2%.desktop", target_dir_desktop, version_suffix);
             if (create_desktop_file(path, desktop_file)){
@@ -435,7 +435,7 @@ void DesktopIntegrationDialog::perform_desktop_integration()
             app_config->set("desktop_integration_app_viewer_path", desktop_path);
         else {
             BOOST_LOG_TRIVIAL(error) << "Performing desktop integration failed - could not create Gcodeviewer desktop file";
-            show_error(nullptr, _L("Performing desktop integration failed - could not create Gcodeviewer desktop file. Unlayered Slicer desktop file was probably created successfully."));
+            show_error(nullptr, _L("Performing desktop integration failed - could not create Gcodeviewer desktop file. Unstable Slicer desktop file was probably created successfully."));
         }
     }
     
@@ -550,7 +550,7 @@ void DesktopIntegrationDialog::perform_downloader_desktop_integration(std::strin
 
     std::string desktop_file_downloader = GUI::format(
         "[Desktop Entry]\n"
-        "Name=Unlayered Slicer URL Protocol %1% %2%\n"
+        "Name=Unstable Slicer URL Protocol %1% %2%\n"
         "Exec=%3% %%u\n"
         "Terminal=false\n"
         "Type=Application\n"
