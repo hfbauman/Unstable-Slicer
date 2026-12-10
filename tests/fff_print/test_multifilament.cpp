@@ -2102,7 +2102,9 @@ TEST_CASE("The prime tower follows the number of printable copies in a sequentia
     REQUIRE(print.objects().size() == 1);
     REQUIRE(print.num_object_instances() == 2);
     REQUIRE(print.extruders().size() == 2);
-    CHECK_FALSE(print.has_wipe_tower());
+    // Per-object prime towers are supported in sequential (ByObject) printing.
+    CHECK(print.has_wipe_tower());
+    CHECK(print.use_per_instance_wipe_towers());
 
     ModelInstance *copy = model.objects.front()->instances.back();
     copy->printable = false;

@@ -1208,3 +1208,251 @@ TEST_CASE("The travel to the Type 1 tower keeps the axis the filament change G-c
         CHECK(off_line < 1.);
     }
 }
+
+namespace {
+
+// Helper to add a 2-filament object (two adjacent 7.5x15x2mm halves) to a Model at (cx, cy).
+static ModelObject* add_two_filament_object(Model &model, const std::string &name, double cx, double cy, double height = 2.0)
+{
+    ModelObject *mo = model.add_object();
+    mo->name = name;
+
+    TriangleMesh left = make_cube(7.5, 15.0, height);
+    left.translate(-7.5f, -7.5f, 0.f);
+    ModelVolume *v1 = mo->add_volume(std::move(left));
+    v1->config.set_key_value("extruder", new ConfigOptionInt(1));
+
+    TriangleMesh right = make_cube(7.5, 15.0, height);
+    right.translate(0.f, -7.5f, 0.f);
+    ModelVolume *v2 = mo->add_volume(std::move(right));
+    v2->config.set_key_value("extruder", new ConfigOptionInt(2));
+
+    ModelInstance *mi = mo->add_instance();
+    mi->set_offset(Vec3d(cx, cy, 0.0));
+    return mo;
+}
+
+static ModelObject* add_single_filament_object(Model &model, const std::string &name, double cx, double cy, int extruder, double height = 2.0)
+{
+    ModelObject *mo = model.add_object();
+    mo->name = name;
+
+    TriangleMesh cube = make_cube(15.0, 15.0, height);
+    cube.translate(-7.5f, -7.5f, 0.f);
+    ModelVolume *v = mo->add_volume(std::move(cube));
+    v->config.set_key_value("extruder", new ConfigOptionInt(extruder));
+
+    ModelInstance *mi = mo->add_instance();
+    mi->set_offset(Vec3d(cx, cy, 0.0));
+    return mo;
+}
+
+static DynamicPrintConfig by_object_prime_tower_config()
+{
+    DynamicPrintConfig config = multifilament_config(2, {
+        { "print_sequence",                  "by object" },
+        { "enable_prime_tower",              true        },
+        { "wipe_tower_type",                 "type1"     },
+        { "wipe_tower_wall_type",            "rectangle" },
+        { "prime_tower_width",               20          },
+        { "prime_tower_brim_width",          2           },
+        { "prime_volume",                    20          },
+        { "layer_height",                    0.2         },
+        { "initial_layer_print_height",      0.2         },
+        { "extruder_clearance_radius",       35          },
+        { "extruder_clearance_height_to_lid", 50         },
+        { "extruder_clearance_height_to_rod", 50         },
+        { "skirt_loops",                     0           },
+        { "brim_type",                       "no_brim"   },
+        { "enable_arc_fitting",              false       },
+        { "timelapse_type",                  "0"         },
+        { "enable_wrapping_detection",       false       },
+        { "use_relative_e_distances",        true        },
+        { "layer_change_gcode",              "G92 E0"    },
+        { "raft_layers",                     "0"         }
+    });
+    config.set_deserialize_strict("printable_area", "0x0,250x0,250x250,0x250");
+    return config;
+}
+
+} // namespace
+
+TEST_CASE("ByObject prints a separate prime tower for each multi-filament object", "[WipeTower][ByObject]")
+{
+    DynamicPrintConfig config = by_object_prime_tower_config();
+    Model model;
+    ModelObject *o1 = add_two_filament_object(model, "Obj1", 40.0, 50.0, 2.0);
+    ModelObject *o2 = add_two_filament_object(model, "Obj2", 40.0, 170.0, 2.0);
+    o1->instances[0]->set_offset(Vec3d(40.0, 50.0, 0.0));
+    o2->instances[0]->set_offset(Vec3d(40.0, 170.0, 0.0));
+
+    Print print;
+    print.apply(model, config);
+    const StringObjectException val_err = print.validate();
+    INFO("validate error: " << val_err.string);
+    REQUIRE(val_err.string.empty());
+
+    const std::string gcode = Slic3r::Test::gcode(print);
+    REQUIRE(!gcode.empty());
+
+    // Both multi-filament instances must have their own generated prime towers at distinct positions.
+    REQUIRE(print.per_instance_wipe_towers().size() == 2);
+    const PerInstanceWipeTower *wt1 = print.per_instance_wipe_tower(o1->instances[0]->id());
+    const PerInstanceWipeTower *wt2 = print.per_instance_wipe_tower(o2->instances[0]->id());
+    REQUIRE(wt1 != nullptr);
+    REQUIRE(wt2 != nullptr);
+    CHECK((wt1->position - wt2->position).norm() > 40.0);
+    CHECK(print.wipe_tower_data().number_of_toolchanges > 0);
+
+    // Verify sequential Z-drop AND prime tower extrusions both before and after the Z-drop,
+    // positioned at wt1->position before the drop and wt2->position after the drop.
+    bool   in_prime_tower      = false;
+    double cur_z               = 0.0;
+    double max_extrude_z       = 0.0;
+    bool   saw_z_drop          = false;
+    int    wt_moves_before     = 0;
+    int    wt_moves_after      = 0;
+    BoundingBoxf wt_bb_before, wt_bb_after;
+    Vec2d  cur_xy              = Vec2d::Zero();
+    GCodeReader parser;
+    parser.parse_buffer(gcode, [&](GCodeReader &, const GCodeReader::GCodeLine &line) {
+        const std::string_view raw = line.raw();
+        if (raw.find("CP TOOLCHANGE START") != std::string_view::npos ||
+            raw.find("CP_TOOLCHANGE START") != std::string_view::npos) {
+            in_prime_tower = true;
+        } else if (raw.find("CP TOOLCHANGE END") != std::string_view::npos ||
+                   raw.find("CP_TOOLCHANGE END") != std::string_view::npos) {
+            in_prime_tower = false;
+        } else if (line.cmd_is("G1") || line.cmd_is("G0")) {
+            if (line.has_x()) cur_xy.x() = line.x();
+            if (line.has_y()) cur_xy.y() = line.y();
+            if (line.has_z()) cur_z = line.z();
+            if (line.dist_E(parser) > 0.0) {
+                if (max_extrude_z > 1.5 && cur_z < 0.5)
+                    saw_z_drop = true;
+                if (cur_z > max_extrude_z)
+                    max_extrude_z = cur_z;
+                if (in_prime_tower) {
+                    if (saw_z_drop) {
+                        ++wt_moves_after;
+                        wt_bb_after.merge(cur_xy);
+                    } else {
+                        ++wt_moves_before;
+                        wt_bb_before.merge(cur_xy);
+                    }
+                }
+            }
+        }
+    });
+
+    CHECK(saw_z_drop);
+    CHECK(wt_moves_before > 0);
+    CHECK(wt_moves_after > 0);
+    REQUIRE(wt_bb_before.defined);
+    REQUIRE(wt_bb_after.defined);
+    // Each tower's extrusions must lie near its own auto-placed anchor, separated from the other tower.
+    CHECK((wt_bb_before.center() - wt_bb_after.center()).norm() > 40.0);
+    CHECK((wt_bb_before.min - wt1->position).norm() < 15.0);
+    CHECK((wt_bb_after.min - wt2->position).norm() < 15.0);
+}
+
+TEST_CASE("ByObject only generates a prime tower for multi-filament objects on a mixed plate", "[WipeTower][ByObject]")
+{
+    DynamicPrintConfig config = by_object_prime_tower_config();
+    Model model;
+    ModelObject *o1 = add_two_filament_object(model, "MultiObj", 40.0, 50.0, 2.0);
+    ModelObject *o2 = add_single_filament_object(model, "SingleObj", 40.0, 170.0, 1, 2.0);
+    o1->instances[0]->set_offset(Vec3d(40.0, 50.0, 0.0));
+    o2->instances[0]->set_offset(Vec3d(40.0, 170.0, 0.0));
+
+    Print print;
+    print.apply(model, config);
+    REQUIRE(print.validate().string.empty());
+
+    const std::string gcode = Slic3r::Test::gcode(print);
+    REQUIRE(!gcode.empty());
+    REQUIRE(print.per_instance_wipe_towers().size() == 1);
+    CHECK(print.per_instance_wipe_tower(o1->instances[0]->id()) != nullptr);
+    CHECK(print.per_instance_wipe_tower(o2->instances[0]->id()) == nullptr);
+}
+
+TEST_CASE("ByObject clearance validation catches collisions with per-object prime towers", "[WipeTower][ByObject]")
+{
+    // A 110x110 bed can fit two 15x15 objects with 35mm clearance on their own,
+    // but cannot also fit a 20mm+ prime tower for both without violating sequential clearance.
+    DynamicPrintConfig config = by_object_prime_tower_config();
+    config.set_deserialize_strict("printable_area", "0x0,110x0,110x110,0x110");
+
+    Model model;
+    ModelObject *o1 = add_two_filament_object(model, "Obj1", 25.0, 25.0, 2.0);
+    ModelObject *o2 = add_two_filament_object(model, "Obj2", 85.0, 85.0, 2.0);
+    o1->instances[0]->set_offset(Vec3d(25.0, 25.0, 0.0));
+    o2->instances[0]->set_offset(Vec3d(85.0, 85.0, 0.0));
+
+    Print print;
+    print.apply(model, config);
+    Polygons collision_polys;
+    const StringObjectException val_err = print.validate(nullptr, &collision_polys);
+    INFO("validate error: " << val_err.string);
+    CHECK(!val_err.string.empty());
+    CHECK(val_err.type == STRING_EXCEPT_OBJECT_COLLISION_IN_SEQ_PRINT);
+    CHECK(!collision_polys.empty());
+}
+
+TEST_CASE("ByObject with a single multi-filament object respects wipe_tower_x and wipe_tower_y", "[WipeTower][ByObject]")
+{
+    DynamicPrintConfig config = by_object_prime_tower_config();
+    config.set_deserialize_strict("wipe_tower_x", "140");
+    config.set_deserialize_strict("wipe_tower_y", "140");
+
+    Model model;
+    ModelObject *o1 = add_two_filament_object(model, "SoloObj", 50.0, 50.0, 2.0);
+    o1->instances[0]->set_offset(Vec3d(50.0, 50.0, 0.0));
+
+    Print print;
+    print.apply(model, config);
+    REQUIRE(print.validate().string.empty());
+
+    const std::string gcode = Slic3r::Test::gcode(print);
+    REQUIRE(!gcode.empty());
+    REQUIRE(print.per_instance_wipe_towers().size() == 1);
+    const PerInstanceWipeTower *wt = print.per_instance_wipe_tower(o1->instances[0]->id());
+    REQUIRE(wt != nullptr);
+    CHECK_THAT(wt->position.x(), Catch::Matchers::WithinAbs(140.0, 1e-3));
+    CHECK_THAT(wt->position.y(), Catch::Matchers::WithinAbs(140.0, 1e-3));
+}
+
+TEST_CASE("ByObject prints a separate Type2 prime tower for each multi-filament object", "[WipeTower][ByObject]")
+{
+    const bool semm_priming = GENERATE(false, true);
+    CAPTURE(semm_priming);
+
+    DynamicPrintConfig config = by_object_prime_tower_config();
+    config.set_deserialize_strict({
+        { "wipe_tower_type",                      "type2" },
+        { "single_extruder_multi_material_priming", semm_priming ? "1" : "0" }
+    });
+
+    Model model;
+    ModelObject *o1 = add_two_filament_object(model, "Obj1", 40.0, 50.0, 2.0);
+    ModelObject *o2 = add_two_filament_object(model, "Obj2", 40.0, 170.0, 2.0);
+    o1->instances[0]->set_offset(Vec3d(40.0, 50.0, 0.0));
+    o2->instances[0]->set_offset(Vec3d(40.0, 170.0, 0.0));
+
+    Print print;
+    print.apply(model, config);
+    const StringObjectException val_err = print.validate();
+    INFO("validate error: " << val_err.string);
+    REQUIRE(val_err.string.empty());
+
+    // Must export cleanly without WipeTowerIntegration::append_tcr unexpected toolchange error.
+    const std::string gcode = Slic3r::Test::gcode(print);
+    REQUIRE(!gcode.empty());
+    REQUIRE(print.per_instance_wipe_towers().size() == 2);
+    const PerInstanceWipeTower *wt1 = print.per_instance_wipe_tower(o1->instances[0]->id());
+    const PerInstanceWipeTower *wt2 = print.per_instance_wipe_tower(o2->instances[0]->id());
+    REQUIRE(wt1 != nullptr);
+    REQUIRE(wt2 != nullptr);
+    CHECK((wt1->position - wt2->position).norm() > 40.0);
+    CHECK(print.wipe_tower_data().number_of_toolchanges > 0);
+}

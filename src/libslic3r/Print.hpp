@@ -1032,9 +1032,27 @@ private:
 	// Only allow the WipeTowerData to be instantiated internally by Print, 
 	// as this WipeTowerData shares reference to Print::m_tool_ordering.
 	friend class Print;
+	friend struct PerInstanceWipeTower;
 	WipeTowerData(ToolOrdering &tool_ordering) : tool_ordering(tool_ordering) { clear(); }
 	WipeTowerData(const WipeTowerData & /* rhs */) = delete;
 	WipeTowerData &operator=(const WipeTowerData & /* rhs */) = delete;
+};
+
+// Per-instance prime tower state for PrintSequence::ByObject sequential printing.
+// Stored behind std::unique_ptr in Print so data.tool_ordering remains a valid reference.
+struct PerInstanceWipeTower
+{
+    ObjectID      model_instance_id;
+    Vec2d         position = Vec2d::Zero(); // bed-frame mm anchor (like wipe_tower_x/y)
+    double        rotation = 0.0;           // degrees (wipe_tower_rotation_angle)
+    double        height   = 0.0;           // generated tower Z height in mm
+    ToolOrdering  tool_ordering;
+    WipeTowerData data;
+    FakeWipeTower fake_wipe_tower;
+
+    PerInstanceWipeTower() : data(tool_ordering) {}
+    PerInstanceWipeTower(const PerInstanceWipeTower &) = delete;
+    PerInstanceWipeTower &operator=(const PerInstanceWipeTower &) = delete;
 };
 
 struct PrintStatistics
@@ -1283,6 +1301,24 @@ public:
     bool                        has_tilted_belt() const;
     const WipeTowerData&        wipe_tower_data(size_t filaments_cnt = 0) const;
     const ToolOrdering& 		tool_ordering() const { return m_tool_ordering; }
+
+    // Per-instance prime towers for PrintSequence::ByObject.
+    bool use_per_instance_wipe_towers() const { return m_config.print_sequence == PrintSequence::ByObject && this->has_wipe_tower(); }
+    bool has_per_instance_wipe_towers() const { return !m_per_instance_wipe_towers.empty(); }
+    const std::map<ObjectID, std::unique_ptr<PerInstanceWipeTower>>& per_instance_wipe_towers() const { return m_per_instance_wipe_towers; }
+    const PerInstanceWipeTower* per_instance_wipe_tower(ObjectID model_instance_id) const {
+        auto it = m_per_instance_wipe_towers.find(model_instance_id);
+        return it != m_per_instance_wipe_towers.end() ? it->second.get() : nullptr;
+    }
+    struct PerInstanceTowerPlan {
+        ObjectID model_instance_id;
+        bool     has_tower = false;
+        Vec2d    position  = Vec2d::Zero();
+        double   height    = 0.0;
+        Polygon  local_footprint; // rotated, brim-included, scaled, relative to anchor
+        bool     clear     = false;
+    };
+    std::map<ObjectID, PerInstanceTowerPlan> compute_per_instance_wipe_tower_plans() const;
 
     void update_filament_maps_to_config(std::vector<int> f_maps, std::vector<int> f_volume_maps = std::vector<int>{}, std::vector<int> f_nozzle_maps = std::vector<int>{});
     // Write-back for a selector (per-layer planned) grouping result. When a filament actually
@@ -1586,6 +1622,10 @@ private:
 
     void                _make_skirt();
     void                _make_wipe_tower();
+    void                _make_per_instance_wipe_towers();
+    void                _build_wipe_tower_for_ordering(WipeTowerData &wt_data, FakeWipeTower &fake_wt,
+                                                       PrintObject *virtual_layer_owner, const Vec2f &tower_pos,
+                                                       bool validate_footprint);
     void                _plan_belt_purge();   // BELT_MOD
     void                finalize_first_layer_convex_hull();
     void                update_filament_self_index_cache();
@@ -1674,6 +1714,7 @@ private:
     // Following section will be consumed by the GCodeGenerator.
     ToolOrdering 							m_tool_ordering;
     WipeTowerData                           m_wipe_tower_data {m_tool_ordering};
+    std::map<ObjectID, std::unique_ptr<PerInstanceWipeTower>> m_per_instance_wipe_towers;
 
     // Estimated print time, filament consumed.
     PrintStatistics                         m_print_statistics;
