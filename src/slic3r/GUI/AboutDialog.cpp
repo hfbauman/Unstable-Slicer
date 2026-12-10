@@ -353,7 +353,7 @@ AboutDialog::AboutDialog()
               (boost::format(
               "<html>"
               "<body bgcolor= \"" + bgr_clr_str + "\" >"
-              "<p style=\"text-align:left\"><a style=\"color:#009789\" href=\"https://unlayered3d.com\">https://unlayered3d.com</ a></p>"
+              "<p style=\"text-align:left\"><a style=\"color:#FF6200\" href=\"https://github.com/hfbauman/Unstable-Slicer\">https://github.com/hfbauman/Unstable-Slicer</ a></p>"
               "</body>"
               "</html>")
             ).str());
