@@ -15,6 +15,10 @@ on:
         description: 'Run unit tests after building'
         type: boolean
         default: true
+      create-release:
+        description: 'Create a GitHub Release for the current version.inc version'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -44,3 +48,178 @@ jobs:
     with:
       os: windows-latest
       artifact: ${{ github.sha }}-tests-windows-x64
+
+  create_release:
+    name: Create GitHub Release
+    needs: [build_windows, unit_tests_windows_x64]
+    if: >-
+      !cancelled()
+      && needs.build_windows.result == 'success'
+      && (needs.unit_tests_windows_x64.result == 'success' || needs.unit_tests_windows_x64.result == 'skipped')
+      && !inputs.build-deps-only
+      && ((github.event_name == 'push' && github.ref == 'refs/heads/main')
+          || (github.event_name == 'workflow_dispatch' && inputs.create-release))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Checkout version.inc
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: version.inc
+          lfs: 'false'
+
+      - name: Detect version bump
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+
+          new_ver=$(sed -n 's/^set(UNLAYERED_VERSION "\([^"]*\)").*/\1/p' version.inc | head -n 1)
+          if [ -z "$new_ver" ]; then
+            echo "::error::Could not read UNLAYERED_VERSION from version.inc"
+            exit 1
+          fi
+
+          # Matches GUI_App.cpp / version_tag_matcher(): single alphanumeric prerelease id, no dots.
+          if [[ ! "$new_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9]+)?$ ]]; then
+            echo "::error::UNLAYERED_VERSION '$new_ver' must match X.Y.Z or X.Y.Z-prerelease (no dots in prerelease)."
+            exit 1
+          fi
+
+          old_ver=""
+          if [ "$EVENT_NAME" = "push" ] && [ -n "$BEFORE_SHA" ] && [[ ! "$BEFORE_SHA" =~ ^0+$ ]]; then
+            old_content=$(gh api "repos/$GITHUB_REPOSITORY/contents/version.inc?ref=$BEFORE_SHA" --jq '.content' | base64 -d || true)
+            old_ver=$(printf '%s\n' "$old_content" | sed -n 's/^set(UNLAYERED_VERSION "\([^"]*\)").*/\1/p' | head -n 1)
+          fi
+
+          echo "Current version.inc: $new_ver (previous: ${old_ver:-none})"
+
+          if [ "$EVENT_NAME" = "push" ] && [ -n "$old_ver" ]; then
+            is_bump=$(python3 - "$old_ver" "$new_ver" <<'PY'
+          import re, sys
+
+          def parse_ver(v):
+              m = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)(?:-([A-Za-z0-9]+))?', v)
+              if not m:
+                  return None
+              major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+              pre = m.group(4)
+              if pre is None:
+                  return (major, minor, patch, 1, [])
+              parts = [
+                  (0, int(tok)) if tok.isdigit() else (1, tok.lower())
+                  for tok in re.findall(r'\d+|[A-Za-z]+', pre)
+              ]
+              return (major, minor, patch, 0, parts)
+
+          old_p = parse_ver(sys.argv[1])
+          new_p = parse_ver(sys.argv[2])
+          if new_p is None:
+              sys.exit(2)
+          if old_p is None:
+              print("true" if sys.argv[2] != sys.argv[1] else "false")
+          else:
+              print("true" if new_p > old_p else "false")
+          PY
+            )
+            if [ "$is_bump" != "true" ]; then
+              echo "No version bump detected ($old_ver -> $new_ver); skipping release."
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          tag="v$new_ver"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists; skipping."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          prerelease="false"
+          if [[ "$new_ver" == *-* ]]; then
+            prerelease="true"
+          fi
+
+          {
+            echo "should_release=true"
+            echo "ver_pure=$new_ver"
+            echo "tag=$tag"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+          echo "Will create release $tag (prerelease=$prerelease)"
+
+      - name: Download Windows x64 installer
+        if: steps.version.outputs.should_release == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: Unstable_Slicer_Windows_V${{ steps.version.outputs.ver_pure }}_x64
+          path: release-assets/installer
+
+      - name: Download Windows x64 portable build
+        if: steps.version.outputs.should_release == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: Unstable_Slicer_Windows_V${{ steps.version.outputs.ver_pure }}_x64_portable
+          path: release-assets/portable/UnstableSlicer
+
+      - name: Download Windows x64 MSIX package
+        if: steps.version.outputs.should_release == 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: Unstable_Slicer_Windows_MSIX_V${{ steps.version.outputs.ver_pure }}_x64
+          path: release-assets/msix
+
+      - name: Package release assets
+        if: steps.version.outputs.should_release == 'true'
+        env:
+          VER_PURE: ${{ steps.version.outputs.ver_pure }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-out
+
+          installer="release-assets/installer/Unstable_Slicer_Windows_Installer_V${VER_PURE}_x64.exe"
+          if [ ! -f "$installer" ]; then
+            echo "::error::Expected installer not found: $installer"
+            ls -la release-assets/installer || true
+            exit 1
+          fi
+          cp "$installer" release-out/
+
+          if [ -d "release-assets/portable/UnstableSlicer" ]; then
+            (cd release-assets/portable && zip -qr "../../release-out/Unstable_Slicer_Windows_V${VER_PURE}_x64_portable.zip" UnstableSlicer)
+          fi
+
+          msix="release-assets/msix/UnstableSlicer_Windows_MSIX_V${VER_PURE}_x64.msix"
+          if [ -f "$msix" ]; then
+            cp "$msix" release-out/
+          fi
+
+          (cd release-out && sha256sum * > SHA256SUMS.txt)
+          ls -lh release-out/
+          cat release-out/SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        if: steps.version.outputs.should_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          args=(
+            "$TAG"
+            --target "$GITHUB_SHA"
+            --title "Unstable Slicer $TAG"
+            --generate-notes
+          )
+          if [ "$PRERELEASE" = "true" ]; then
+            args+=(--prerelease)
+          fi
+          gh release create "${args[@]}" release-out/*
