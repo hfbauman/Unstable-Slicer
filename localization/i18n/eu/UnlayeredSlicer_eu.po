@@ -5299,9 +5299,6 @@ msgstr ""
 msgid "Disable spiral vase mode and set top shell layers above zero to edit top shell thickness."
 msgstr ""
 
-msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
-msgstr ""
-
 # AI Translated
 msgid "Set default acceleration above zero to edit acceleration for individual extrusion roles."
 msgstr ""
