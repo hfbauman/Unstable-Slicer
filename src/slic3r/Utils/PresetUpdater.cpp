@@ -248,7 +248,7 @@ struct PresetUpdater::priv
 	fs::path rsrc_path;
 	fs::path vendor_path;
 
-	bool cancel;
+	std::atomic<bool> cancel;
 	std::thread thread;
 
 	bool has_waiting_updates { false };
