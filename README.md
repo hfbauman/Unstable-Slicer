@@ -14,7 +14,7 @@
 
 ## What is Unstable Slicer?
 
-**Unstable Slicer** is a community/experimental fork derived from [Unlayered Slicer](https://github.com/Unlayered3D/Unlayered-Slicer) and upstream [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer) (synced to OrcaSlicer v2.5.3).
+**Unstable Slicer** is a community/experimental fork derived from [Unlayered Slicer](https://github.com/Unlayered3D/Unlayered-Slicer) and upstream [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer) (synced to OrcaSlicer v2.5.4).
 
 It exists as a fast-moving sandbox for testing and shipping slicing improvements, multiplanar workflows, and experimental print-planning features without waiting on upstream release cycles or being tied to a vendor's cloud/telemetry infrastructure.
 
@@ -24,7 +24,7 @@ It exists as a fast-moving sandbox for testing and shipping slicing improvements
 
 Key upgrades and changes over upstream Unlayered Slicer and OrcaSlicer:
 
-- **OrcaSlicer v2.5.3 upstream sync:** Merged OrcaSlicer v2.5.3 improvements and fixes into the multiplanar slicing codebase.
+- **OrcaSlicer v2.5.4 upstream sync:** Merged OrcaSlicer v2.5.4 improvements and fixes into the multiplanar slicing codebase.
 - **Independent Unstable Slicer branding:** Distinct shifted-slice emblem, splash/About/app icons, `unstable-slicer.exe` / `UnstableSlicer.dll` binaries, and `build/UnstableSlicer/` install layout.
 - **Unlayered Slicer settings import:** Import printers, filaments, and user presets directly from Unlayered Slicer (alongside OrcaSlicer, PrusaSlicer, Bambu Studio, and others) without modifying existing configs.
 - **Zero Unlayered telemetry or phone-home:** Removed Unlayered usage diagnostics, crash-log uploads, privacy consent prompts, and automatic `unlayered3d.com` version-check pings.

@@ -7,7 +7,7 @@ set(SLIC3R_APP_KEY "Unstable Slicer")
 if(NOT DEFINED BBL_INTERNAL_TESTING)
 set(BBL_INTERNAL_TESTING "0")
 endif()
-set(UNLAYERED_VERSION "0.0.1")
+set(UNLAYERED_VERSION "0.0.2")
 string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)"
        UNLAYERED_VERSION_MATCH ${UNLAYERED_VERSION})
 set(ORCA_VERSION_MAJOR ${CMAKE_MATCH_1})
@@ -19,7 +19,7 @@ set(SLIC3R_VERSION "02.08.01.55")
 # The OrcaSlicer version this tree is based on: upstream's SoftFever_VERSION, copied at each upstream merge.
 # 3MF files record it where OrcaSlicer records its own version, so OrcaSlicer and this fork judge them on
 # OrcaSlicer's version line; UNLAYERED_VERSION is this fork's own release.
-set(ORCA_BASE_VERSION "2.5.3")
+set(ORCA_BASE_VERSION "2.5.4")
 
 # Windows FileVersion/ProductVersion and the macOS CFBundleVersion are built from this. It was never
 # set, so every shipped binary reported a blank version in its file properties.
